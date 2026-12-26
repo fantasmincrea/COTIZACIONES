@@ -86,9 +86,9 @@ nav,.estados{scrollbar-width:none}
 .mandos{margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.mandos small{font-size:.82rem;margin-right:4px}
 .mandos button{background:#ffffff24;border-color:#ffffff73;color:#fff;font-size:.9rem;padding:6px 12px}.mandos button:hover{background:#fff;color:#111b1d}
 .mando{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 20px}
-.chicos button{padding:6px 12px;font-size:.9rem;align-self:center}.chicos button[aria-pressed=true]{background:var(--marca);border-color:var(--marca)}
 .matriz th,.matriz td{padding:9px 8px}.matriz td:first-child,.matriz th:first-child{position:sticky;left:0;background:var(--sup);min-width:190px}
 .matriz td:empty::before{content:"–";color:#8a9799}.mini.gana{color:#0d6b33;font-weight:600}
 @media(max-width:640px){.mandos{margin:0;width:100%}.mandos small{order:3;width:100%}.matriz td:first-child{position:static}.matriz td:empty::before{content:none}}
 @media print{.mandos,.mando,.nota{display:none!important}}
 header{display:flow-root}.sin header{min-height:100vh}.sin .titular{padding-top:12vh}.sin main{padding-block:0}
+.elige{align-self:center;color:var(--suave)}.elige select{color:var(--tinta);border-radius:99px;padding:9px 14px;margin-left:6px}

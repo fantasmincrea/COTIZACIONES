@@ -1,5 +1,5 @@
 // Convierte el texto de un PDF en los datos de una cotización u orden de compra.
-import { buscarFecha } from './fechas.js?v=8';
+import { buscarFecha } from './fechas.js?v=9';
 export const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
   .replace(/\b(DE|DEL|LA|EL|NACIONAL|MINSA)\b/g, ' ').replace(/\s+/g, ' ').trim();

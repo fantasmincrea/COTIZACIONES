@@ -1,9 +1,9 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=8';
-import { buscarFecha } from './fechas.js?v=8';
-import { prepararVisor, verPDF } from './visor.js?v=8';
-import { crearExcel, celda, columna, dia } from './excel.js?v=8';
-import { leerImagen } from './imagen.js?v=8';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=9';
+import { buscarFecha } from './fechas.js?v=9';
+import { prepararVisor, verPDF } from './visor.js?v=9';
+import { crearExcel, celda, columna, dia } from './excel.js?v=9';
+import { leerImagen } from './imagen.js?v=9';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -100,11 +100,10 @@ function verResumen(k) {
   const dHosp = k.vigentes.filter(enHosp), sel = dHosp.filter(enMes);
   if (!cots().length) return '';
   const TABLAS = { hosp: 'Por hospital', mes: 'Por mes', anio: 'Por año', hospAnio: 'Hospital por año', hospMes: 'Hospital por mes' };
-  const conDatos = [...new Set([...cots().map(c => c.fecha.slice(0, 4)), ...(anio === 'todos' ? [] : [anio])])].filter(Boolean).sort();
   const boton = (d, v, t, a) => `<button data-${d}="${v}" aria-pressed="${a}">${t}</button>`;
   // Las tablas por año muestran siempre todos los años, así que ahí no hace falta elegir uno
   const porAnio = tabla === 'anio' || tabla === 'hospAnio';
-  let h = `<div class="mando"><div class="estados" role="group" aria-label="Tabla">${Object.entries(TABLAS).map(([v, t]) => boton('tabla', v, t, tabla === v)).join('')}</div>${porAnio ? '' : `<div class="estados chicos" role="group" aria-label="Año">${boton('anio', 'todos', 'Todos los años', anio === 'todos')}${conDatos.map(a => boton('anio', a, a, anio === a)).join('')}</div>`}</div>`;
+  let h = `<div class="mando"><div class="estados" role="group" aria-label="Tabla">${Object.entries(TABLAS).map(([v, t]) => boton('tabla', v, t, tabla === v)).join('')}</div>${porAnio ? '' : `<label class="elige">Año <select id="anioTabla">${opcionesAnio()}</select></label>`}</div>`;
   const solo = l => mes === 'todos' ? l : l.filter(c => c.fecha.slice(5, 7) === mes), nomHosp = c => c.hospital || 'Sin hospital', porMonto = (a, b) => b.cot - a.cot;
   const enTabla = { hosp: sel, mes: dHosp.filter(enAnio), anio: solo(dHosp), hospAnio: solo(dHosp), hospMes: dHosp.filter(enAnio) }[tabla];
   const deAnio = anio === 'todos' ? 'todos los años' : anio || 'sin fecha', deMes = mes === 'todos' ? '' : `, solo ${MES[+mes - 1].toLowerCase()}`;
@@ -205,17 +204,22 @@ function verCarpeta() {
 const textoRevision = () => !carpeta || !permiso ? '' : ultima ? `Última vez: ${hora(ultima)}` : 'Revisando…';
 const ignorados = () => { const n = todo().filter(x => x.ignorado && !x.fuera).length; return n ? `<p class="mini">${plural(n, 'archivo marcado', 'archivos marcados')} como "no contar". <button class="t" data-a="contar">Volver a contar</button></p>` : ''; };
 
+const op = (v, t, a) => `<option value="${esc(v)}"${v === a ? ' selected' : ''}>${esc(t)}</option>`;
+// Todos los años seguidos, del 2022 al 2030, y más si hay documentos de otros años
+function listaAnios() {
+  const usados = [...cots(), ...ords()].map(x => x.fecha.slice(0, 4)), desde = Math.min(2022, ...usados.filter(Boolean)), hasta = Math.max(2030, ...usados);
+  return [...(usados.includes('') ? [''] : []), ...Array.from({ length: hasta - desde + 1 }, (_, i) => String(desde + i))];
+}
+const opcionesAnio = () => op('todos', 'Todos', anio) + listaAnios().filter(Boolean).map(a => op(a, a, anio)).join('') + (listaAnios().includes('') ? op('', 'Sin fecha', anio) : '');
+
 function pintar() {
   const k = calcular(), todos = [...cots(), ...ords()], foco = document.activeElement?.id === 'busca' && document.activeElement.selectionStart;
-  // Todos los años seguidos, desde el más antiguo que haya hasta 2030
-  const usados = todos.map(x => x.fecha.slice(0, 4)), desde = Math.min(2025, ...usados.filter(Boolean)), hasta = Math.max(2030, ...usados), hs = new Map();
+  const anios = listaAnios(), hs = new Map();
   for (const x of todos) if (!hs.has(claveHospital(x.hospital))) hs.set(claveHospital(x.hospital), x.hospital || 'Sin hospital');
-  const anios = [...(usados.includes('') ? [''] : []), ...Array.from({ length: hasta - desde + 1 }, (_, i) => String(desde + i))];
   if (anio !== 'todos' && !anios.includes(anio)) anio = 'todos';
   if (anio === '') mes = 'todos';
   if (hosp !== 'todos' && !hs.has(hosp)) hosp = 'todos';
-  const op = (v, t, a) => `<option value="${esc(v)}"${v === a ? ' selected' : ''}>${esc(t)}</option>`;
-  $('#anio').innerHTML = op('todos', 'Todos', anio) + anios.filter(Boolean).map(a => op(a, a, anio)).join('') + (anios.includes('') ? op('', 'Sin fecha', anio) : '');
+  $('#anio').innerHTML = opcionesAnio();
   $('#mes').innerHTML = op('todos', 'Todos', mes) + MES.map((m, i) => op(String(i + 1).padStart(2, '0'), m, mes)).join('');
   const orden = [...hs].sort((a, b) => a[1].localeCompare(b[1], 'es'));
   $('#hospital').innerHTML = op('todos', 'Todos', hosp) + orden.map(([v, t]) => op(v, t, hosp)).join('');
@@ -456,7 +460,6 @@ document.addEventListener('click', async e => {
   const t = b.dataset, orden = id => D.ordenes.find(o => o.id === id), cot = id => D.cotizaciones.find(c => c.id === id);
   if (t.vista) cambiarVista(t.vista);
   else if (t.tabla) { tabla = t.tabla; pintar(); }
-  else if (t.anio) { anio = t.anio; pintar(); }
   else if ('veranio' in t) { anio = t.veranio; mes = 'todos'; tabla = 'mes'; pintar(); }
   else if (t.est) { est = t.est; pintar(); }
   else if (t.elegir) $(t.elegir === 'cot' ? '#archivosCot' : '#archivosOC').click();
@@ -471,7 +474,9 @@ document.addEventListener('click', async e => {
   else if (t.soltar) { delete orden(t.soltar).cotId; await cambio(); }
   else if (t.buscar) elegirCot(orden(t.buscar));
 });
-$('#vista').addEventListener('change', e => { if (e.target.id === 'orden') { orden = e.target.value; pintar(); $('#orden').focus({ preventScroll: true }); } });
+$('#vista').addEventListener('change', e => {
+  if (e.target.id === 'anioTabla') { anio = e.target.value; pintar(); $('#anioTabla')?.focus({ preventScroll: true }); }
+  if (e.target.id === 'orden') { orden = e.target.value; pintar(); $('#orden').focus({ preventScroll: true }); } });
 $('#vista').addEventListener('input', e => { if (e.target.id === 'busca') { busca = e.target.value; pintar(); } });
 $('#anio').onchange = e => { anio = e.target.value; pintar(); };
 $('#mes').onchange = e => { mes = e.target.value; pintar(); };
