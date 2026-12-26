@@ -3,3 +3,5 @@
 *.csv
 *.xls*
 respaldo-*.json
+
+.clave-compartir

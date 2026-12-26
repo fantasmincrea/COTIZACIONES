@@ -1,9 +1,10 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=9';
-import { buscarFecha } from './fechas.js?v=9';
-import { prepararVisor, verPDF } from './visor.js?v=9';
-import { crearExcel, celda, columna, dia } from './excel.js?v=9';
-import { leerImagen } from './imagen.js?v=9';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=10';
+import { buscarFecha } from './fechas.js?v=10';
+import { prepararVisor, verPDF } from './visor.js?v=10';
+import { crearExcel, celda, columna, dia } from './excel.js?v=10';
+import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=10';
+import { leerImagen } from './imagen.js?v=10';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -17,6 +18,8 @@ const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) 
 const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {} });
 
 let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', est = 'todas', orden = 'nueva', busca = '', tabla = 'hosp', ocupado = false;
+// En la vista compartida (link con clave) solo se mira: no se guarda ni se cambia nada
+let lectura = false, aviso0 = '';
 let carpeta = null, permiso = false, ultima = null;
 
 // --- Guardado en este navegador ---
@@ -41,8 +44,9 @@ const traer = async () => {
   // Vale la fecha escrita en el documento: se quita la advertencia de versiones anteriores
   for (const c of D.cotizaciones) c.avisos = c.avisos.filter(a => !a.startsWith('La fecha interna es de'));
 };
-aviso.onmessage = async () => { if (!ocupado && !$('#dialogo').open) { await traer(); pintar(); } };
+aviso.onmessage = async () => { if (!lectura && !ocupado && !$('#dialogo').open) { await traer(); pintar(); } };
 async function guardar() {
+  if (lectura) return;
   try { await bd('readwrite', s => s.put(D, 'todo')); aviso.postMessage(1); }
   catch { decir('No se pudo guardar en este navegador. Revisa que no estés en modo incógnito.'); }
 }
@@ -87,10 +91,12 @@ function agrupar(k, lista, clave, nombre) {
 }
 
 // --- Vistas ---
+// Los ceros van en gris para que resalte lo que sí tiene monto
+const tdN = (v, t) => `<td class="n${v ? '' : ' cero'}">${t}</td>`;
 function tablaGrupo(filas, titulo, accion) {
   const max = Math.max(1, ...filas.map(f => Math.max(f.cot, f.gan))), t = f => suma(filas, f);
-  return `<div class="tabla"><table><thead><tr><th>${titulo}</th><th class="n">Cotizaciones</th><th class="n">Cotizado</th><th class="n">Favorables</th><th class="n">Ganado</th><th class="n">Efectividad</th><th><span class="mini">Ganado sobre cotizado</span></th></tr></thead><tbody>` +
-    filas.map(f => `<tr><td><button class="t" data-${accion}="${esc(f.id)}">${esc(f.nombre)}</button></td><td class="n">${f.n}</td><td class="n">${S(f.cot)}</td><td class="n">${f.fav}</td><td class="n">${S(f.gan)}</td><td class="n">${pct(f.gan, f.cot)}</td>
+  return `<div class="tabla grupo"><table><thead><tr><th>${titulo}</th><th class="n">Cotizaciones</th><th class="n">Cotizado</th><th class="n">Favorables</th><th class="n">Ganado</th><th class="n">Efectividad</th><th>Ganado sobre cotizado</th></tr></thead><tbody>` +
+    filas.map(f => `<tr><td><button class="t" data-${accion}="${esc(f.id)}">${esc(f.nombre)}</button></td><td class="n">${f.n}</td><td class="n">${S(f.cot)}</td>${tdN(f.fav, f.fav)}${tdN(f.gan, S(f.gan))}${tdN(f.gan, pct(f.gan, f.cot))}
     <td class="colbarra"><div class="pista" data-w="${f.cot / max * 100}" title="${esc(f.nombre)}: ganado ${S(f.gan)} de ${S(f.cot)}"><i data-w="${f.cot ? Math.min(100, f.gan / f.cot * 100) : 0}"></i></div></td></tr>`).join('') +
     `</tbody><tfoot><tr><td>Total general</td><td class="n">${t(f => f.n)}</td><td class="n">${S(t(f => f.cot))}</td><td class="n">${t(f => f.fav)}</td><td class="n">${S(t(f => f.gan))}</td><td class="n">${pct(t(f => f.gan), t(f => f.cot))}</td><td></td></tr></tfoot></table></div>`;
 }
@@ -107,21 +113,22 @@ function verResumen(k) {
   const solo = l => mes === 'todos' ? l : l.filter(c => c.fecha.slice(5, 7) === mes), nomHosp = c => c.hospital || 'Sin hospital', porMonto = (a, b) => b.cot - a.cot;
   const enTabla = { hosp: sel, mes: dHosp.filter(enAnio), anio: solo(dHosp), hospAnio: solo(dHosp), hospMes: dHosp.filter(enAnio) }[tabla];
   const deAnio = anio === 'todos' ? 'todos los años' : anio || 'sin fecha', deMes = mes === 'todos' ? '' : `, solo ${MES[+mes - 1].toLowerCase()}`;
-  h += `<h2>${TABLAS[tabla]}: ${{ hosp: periodo(), mes: deAnio, anio: 'todos los años' + deMes, hospAnio: 'todos los años' + deMes, hospMes: deAnio }[tabla]}</h2>`;
+  const esMatriz = tabla === 'hospAnio' || tabla === 'hospMes';
+  h += `<div class="cabtabla"><h2>${TABLAS[tabla]}: ${{ hosp: periodo(), mes: deAnio, anio: 'todos los años' + deMes, hospAnio: 'todos los años' + deMes, hospMes: deAnio }[tabla]}</h2>${!enTabla.length ? '' : esMatriz ? '<p class="leyenda">Montos cotizados en S/, sin céntimos <span class="gana">En verde, lo ganado</span></p>' : '<p class="leyenda"><span><i></i>Cotizado</span><span><i class="g"></i>Ganado</span></p>'}</div>`;
   if (!enTabla.length) h += '<p class="nada">No hay cotizaciones en este periodo.</p>';
-  else if (tabla === 'hospAnio' || tabla === 'hospMes') {
+  else if (esMatriz) {
     const pos = tabla === 'hospAnio' ? [0, 4] : [5, 7], cols = tabla === 'hospMes' ? MES.map((m, i) => [String(i + 1).padStart(2, '0'), m.slice(0, 3)]) : [...new Set(enTabla.map(c => c.fecha.slice(0, 4)))].sort().map(a => [a, a || 'Sin fecha']);
     h += matriz(k, enTabla, cols, c => c.fecha.slice(...pos));
   } else {
     const filas = tabla === 'hosp' ? agrupar(k, enTabla, c => claveHospital(c.hospital), nomHosp).sort(porMonto)
       : tabla === 'mes' ? agrupar(k, enTabla, c => c.fecha.slice(0, 7), c => nomMes(c.fecha.slice(0, 7))).sort((a, b) => b.id.localeCompare(a.id))
       : agrupar(k, enTabla, c => c.fecha.slice(0, 4), c => c.fecha.slice(0, 4) || 'Sin fecha').sort((a, b) => b.id.localeCompare(a.id));
-    h += '<p class="leyenda"><span><i></i>Cotizado</span><span><i class="g"></i>Ganado</span></p>' + tablaGrupo(filas, { hosp: 'Hospital', mes: 'Mes', anio: 'Año' }[tabla], { hosp: 'hosp', mes: 'mes', anio: 'veranio' }[tabla]);
+    h += tablaGrupo(filas, { hosp: 'Hospital', mes: 'Mes', anio: 'Año' }[tabla], { hosp: 'hosp', mes: 'mes', anio: 'veranio' }[tabla]);
   }
   const sinRel = ords().filter(o => !k.porId.has(o.cotId)).length, rev = k.vigentes.filter(c => c.avisos.length).length;
   if (sinRel) h += `<p class="nota">${sinRel} ${sinRel > 1 ? 'órdenes de compra no están relacionadas' : 'orden de compra no está relacionada'} con una cotización y no se cuentan como ganadas. <button class="t" data-vista="ordenes">Relacionar</button></p>`;
   if (rev) h += `<p class="nota">${rev} ${rev > 1 ? 'cotizaciones tienen' : 'cotización tiene'} datos por revisar. <button class="t" data-vista="cotizaciones">Revisar</button></p>`;
-  return h + '<p class="mini">Lo ganado se cuenta en el mes de la cotización. <button class="t" data-a="imprimir">Imprimir esta tabla</button></p>';
+  return h + '<p class="mini pie">Lo ganado se cuenta en el mes de la cotización. <button class="t" data-a="imprimir">Imprimir esta tabla</button></p>';
 }
 // Un hospital por fila y un año o un mes por columna
 function matriz(k, lista, cols, clave) {
@@ -132,7 +139,7 @@ function matriz(k, lista, cols, clave) {
   }
   const td = l => { const c = suma(l, c => c.total), w = suma(l, c => montoOC(k, c)); return `<td class="n"${l.length ? ` title="${plural(l.length, 'cotización', 'cotizaciones')}: ${S(c)}, ganado ${S(w)}"` : ''}>${l.length ? E(c) + (w ? `<span class="mini gana">${E(w)}</span>` : '') : ''}</td>`; };
   const fila = l => cols.map(([v]) => td(l.filter(c => clave(c) === v))).join('') + td(l);
-  return `<p class="mini">Montos cotizados en S/, sin céntimos. En verde, lo ganado.</p><div class="tabla matriz"><table><thead><tr><th>Hospital</th>${cols.map(([, t]) => `<th class="n">${t}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>${[...g.values()].sort((a, b) => suma(b.l, c => c.total) - suma(a.l, c => c.total)).map(f => `<tr><td><button class="t" data-hosp="${esc(f.id)}">${esc(f.nombre)}</button></td>${fila(f.l)}</tr>`).join('')}</tbody><tfoot><tr><td>Total general</td>${fila(lista)}</tr></tfoot></table></div>`;
+  return `<div class="tabla matriz${cols.length > 8 ? ' ancha' : ''}"><table><thead><tr><th>Hospital</th>${cols.map(([, t]) => `<th class="n">${t}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>${[...g.values()].sort((a, b) => suma(b.l, c => c.total) - suma(a.l, c => c.total)).map(f => `<tr><td><button class="t" data-hosp="${esc(f.id)}">${esc(f.nombre)}</button></td>${fila(f.l)}</tr>`).join('')}</tbody><tfoot><tr><td>Total general</td>${fila(lista)}</tr></tfoot></table></div>`;
 }
 
 // --- Portada: el total del periodo ---
@@ -151,7 +158,7 @@ function verPortada(k) {
   return cab;
 }
 const cambiarVista = v => { vista = v; est = 'todas'; busca = ''; decir(''); pintar(); scrollTo(0, 0); };
-const verDoc = x => verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => archivoDe(x));
+const verDoc = x => verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => x.pdf ? pdfCompartido(x) : archivoDe(x));
 // Orden y búsqueda de las listas; funcionan con cualquier año, mes y hospital elegidos
 const ORDENES = {
   nueva: ['Fecha: más nueva primero', (a, b) => b.fecha.localeCompare(a.fecha)],
@@ -164,17 +171,17 @@ const ORDENES = {
 const ordenar = l => l.sort((a, b) => ORDENES[orden][1](a, b) || ORDENES.nueva[1](a, b) || a.numero.localeCompare(b.numero));
 const halla = x => { const t = claveHospital(busca), n = busca.replace(/[^\d]/g, ''); return !busca.trim() || (t && claveHospital(`${x.numero} ${x.hospital} ${x.archivo}`).includes(t)) || (n.length > 1 && !/[a-z]/i.test(busca) && (x.numero + '|' + (x.total || 0).toFixed(2)).replace(/[^\d|]/g, '').includes(n)); };
 const herramientas = l => `<div class="acciones filtros"><label>Ordenar por <select id="orden">${Object.entries(ORDENES).map(([v, [t]]) => `<option value="${v}"${v === orden ? ' selected' : ''}>${t}</option>`).join('')}</select></label><label>Buscar <input id="busca" type="search" placeholder="Número, hospital o monto" value="${esc(busca)}"></label><span class="mini">${l.length} en la lista, por ${S(suma(l, x => x.total))}</span></div>`;
-const estados = l => `<div class="estados" role="group" aria-label="Estado">${l.map(([id, t, n]) => `<button data-est="${id}" aria-pressed="${est === id}">${t} <b>${n}</b></button>`).join('')}</div>`;
+const estados = (l, botones) => `<div class="mando"><div class="estados" role="group" aria-label="Estado">${l.map(([id, t, n]) => `<button data-est="${id}" aria-pressed="${est === id}">${t} <b>${n}</b></button>`).join('')}</div><div class="acciones">${botones}</div></div>`;
 
-const botonVer = x => x.ruta && carpeta && permiso ? `<button class="t" data-ver="${x.id}">Ver</button>` : '';
+const botonVer = x => x.pdf || (x.ruta && carpeta && permiso) ? `<button class="t" data-ver="${x.id}">Ver PDF</button>` : '';
 function verCotizaciones(k) {
   const base = cots().filter(c => enHosp(c) && enMes(c)), es = { todas: () => true, si: c => k.esVigente(c) && k.ganado.has(c.id), no: c => k.esVigente(c) && !k.ganado.has(c.id), revisar: c => c.avisos.length > 0 };
   const l = ordenar(base.filter(es[est]).filter(halla));
-  return estados([['todas', 'Todas'], ['si', 'Favorables'], ['no', 'Sin orden'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length])) + `<div class="acciones"><button data-a="nuevaCot">Agregar a mano</button>${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}</div>` + herramientas(l) +
-    (l.length ? `<div class="tabla"><table><thead><tr><th>Número</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th class="n">Ganado</th><th></th></tr></thead><tbody>${l.map(c => {
+  return estados([['todas', 'Todas'], ['si', 'Favorables'], ['no', 'Sin orden'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length]), `${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}<button data-a="nuevaCot">Agregar a mano</button>`) + herramientas(l) +
+    (l.length ? `<div class="tabla lista"><table><thead><tr><th>Número</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th>Estado</th><th></th></tr></thead><tbody>${l.map(c => {
       const v = k.esVigente(c);
-      return `<tr class="${v ? '' : 'vieja'}"><td>${esc(c.numero || 'Sin número')}</td><td>${fechaCorta(c.fecha)}</td><td>${esc(c.hospital || 'Sin hospital')}<span class="mini">${esc(c.archivo)}</span>${c.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}${v ? '' : '<span class="mini">Versión anterior: no se suma</span>'}</td><td class="n">${S(c.total)}</td><td class="n">${!v ? '–' : k.ganado.has(c.id) ? chip('Favorable', 'si') + `<span class="mini">${S(montoOC(k, c))}</span>` : chip('Sin orden')}</td>
-      <td>${c.avisos.length ? `<button class="t" data-ok="${c.id}">Está bien</button>` : ''}${v ? '' : `<button class="t" data-usar="${c.id}">Usar esta</button>`}<button class="t" data-editar="${c.id}">Editar</button>${botonVer(c)}</td></tr>`;
+      return `<tr class="${v ? '' : 'vieja'}"><td class="num">${esc(c.numero || 'Sin número')}</td><td>${fechaCorta(c.fecha)}</td><td><b>${esc(c.hospital || 'Sin hospital')}</b><span class="mini arch" title="${esc(c.archivo)}">${esc(c.archivo)}</span>${c.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}${v ? '' : '<span class="mini">Versión anterior: no se suma</span>'}</td><td class="n">${S(c.total)}</td><td>${!v ? '–' : k.ganado.has(c.id) ? chip('Favorable', 'si') + `<span class="mini">${S(montoOC(k, c))}</span>` : chip('Sin orden')}</td>
+      <td class="acc">${c.avisos.length ? `<button class="t" data-ok="${c.id}">Está bien</button>` : ''}${v ? '' : `<button class="t" data-usar="${c.id}">Usar esta</button>`}<button class="t" data-editar="${c.id}">Editar</button>${botonVer(c)}</td></tr>`;
     }).join('')}</tbody></table></div>` : `<p class="nada">No hay cotizaciones ${busca.trim() ? 'que coincidan con la búsqueda' : est === 'todas' ? 'en este periodo' : 'con este estado'}.</p>`);
 }
 
@@ -182,26 +189,28 @@ function verOrdenes(k) {
   const base = ords().filter(o => enHosp(o) && enMes(o)), es = { todas: () => true, si: o => k.porId.has(o.cotId), no: o => !k.porId.has(o.cotId), revisar: o => o.avisos.length > 0 };
   const l = ordenar(base.filter(es[est]).filter(halla));
   const fuera = ords().length - base.length;
-  return estados([['todas', 'Todas'], ['si', 'Relacionadas'], ['no', 'Sin relacionar'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length])) + `<div class="acciones"><button data-a="nuevaOC">Agregar a mano</button></div>` + herramientas(l) + (fuera ? `<p class="mini">Hay ${fuera} más fuera del año, mes u hospital elegido.</p>` : '') +
-    (l.length ? `<div class="tabla"><table><thead><tr><th>Orden</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th>Cotización</th><th></th></tr></thead><tbody>${l.map(o => {
+  return estados([['todas', 'Todas'], ['si', 'Relacionadas'], ['no', 'Sin relacionar'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length]), '<button data-a="nuevaOC">Agregar a mano</button>') + herramientas(l) + (fuera ? `<p class="mini">Hay ${fuera} más fuera del año, mes u hospital elegido.</p>` : '') +
+    (l.length ? `<div class="tabla lista"><table><thead><tr><th>Orden</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th>Cotización</th><th></th></tr></thead><tbody>${l.map(o => {
       const c = k.actual(o.cotId); let rel;
       if (c) rel = `${chip('Relacionada', 'si')} ${esc(c.numero || 'Sin número')} · ${esc(c.hospital)}<span class="mini">${fechaCorta(c.fecha)} · ${S(c.total)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
       else {
-        const s = sugerir(o, k.vigentes)[0];
+        const s = lectura ? null : sugerir(o, k.vigentes)[0];
         rel = (s && s.p >= 5 ? `Sugerida: ${esc(s.c.numero)} · ${esc(s.c.hospital)}<span class="mini">${S(s.c.total)} · ${esc(s.por.join(', '))}</span><button class="t" data-rel="${o.id}" data-cot="${s.c.id}">Confirmar</button>` : chip('Sin relacionar', 'ojo')) + `<button class="t" data-buscar="${o.id}">Elegir cotización</button>`;
       }
-      return `<tr><td>${esc(o.numero || 'Sin número')}</td><td>${fechaCorta(o.fecha)}</td><td>${esc(o.hospital || 'Sin hospital')}<span class="mini">${esc(o.archivo)}</span>${o.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}</td><td class="n">${S(o.total)}</td><td>${rel}</td><td>${o.avisos.length ? `<button class="t" data-ok="${o.id}">Está bien</button>` : ''}<button class="t" data-editar="${o.id}">Editar</button>${botonVer(o)}</td></tr>`;
+      return `<tr><td class="num">${esc(o.numero || 'Sin número')}</td><td>${fechaCorta(o.fecha)}</td><td><b>${esc(o.hospital || 'Sin hospital')}</b><span class="mini arch" title="${esc(o.archivo)}">${esc(o.archivo)}</span>${o.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}</td><td class="n">${S(o.total)}</td><td class="rel">${rel}</td><td class="acc">${o.avisos.length ? `<button class="t" data-ok="${o.id}">Está bien</button>` : ''}<button class="t" data-editar="${o.id}">Editar</button>${botonVer(o)}</td></tr>`;
     }).join('')}</tbody></table></div>` : `<p class="nada">No hay órdenes ${busca.trim() ? 'que coincidan con la búsqueda' : est === 'todas' ? 'en este periodo' : 'con este estado'}.</p>`);
 }
 
 const hora = f => f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
 function verCarpeta() {
+  if (aviso0) return `<div class="soltar"><p><strong>${aviso0}</strong></p></div>`;
+  if (lectura) return '';
   if (!puedeCarpeta) return zona('cot', 'Arrastra aquí las cotizaciones y órdenes de compra', 'Este navegador no puede leer una carpeta. Usa Chrome o Edge en una computadora para que se carguen solas.');
   if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF</strong></p><p class="mini">Se hace una sola vez. La página lee los archivos en tu computadora y no los sube a internet.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>`;
   if (!permiso) return `<div class="soltar"><p><strong>Chrome pide tu permiso para volver a leer la carpeta ${esc(carpeta.name)}</strong></p><p class="mini">Elige "Permitir en cada visita" para que no lo pregunte más.</p><button class="p" data-a="permitir">Dar permiso</button> <button data-a="conectar">Elegir otra carpeta</button></div>`;
   return '';
 }
-const textoRevision = () => !carpeta || !permiso ? '' : ultima ? `Última vez: ${hora(ultima)}` : 'Revisando…';
+const textoRevision = () => lectura ? `Datos al ${new Date(D.fechaDatos).toLocaleDateString('es-PE')}, ${hora(new Date(D.fechaDatos))}` : !carpeta || !permiso ? '' : ultima ? `Última vez: ${hora(ultima)}` : 'Revisando…';
 const ignorados = () => { const n = todo().filter(x => x.ignorado && !x.fuera).length; return n ? `<p class="mini">${plural(n, 'archivo marcado', 'archivos marcados')} como "no contar". <button class="t" data-a="contar">Volver a contar</button></p>` : ''; };
 
 const op = (v, t, a) => `<option value="${esc(v)}"${v === a ? ' selected' : ''}>${esc(t)}</option>`;
@@ -229,10 +238,10 @@ function pintar() {
   $('#portada').innerHTML = verPortada(k);
   $('#carpeta').innerHTML = verCarpeta();
   // Sin carpeta, la zona para soltar archivos va junto a las listas
-  const sitio = todos.length && !puedeCarpeta ? $('main') : $('#conexion');
+  const sitio = todos.length && !puedeCarpeta && !lectura ? $('main') : $('#conexion');
   if ($('#carpeta').parentNode !== sitio) sitio.prepend($('#carpeta'));
   $('#revision').textContent = textoRevision();
-  $('#elegir').hidden = !puedeCarpeta; $('#elegir').title = carpeta ? `Carpeta actual: ${carpeta.name}` : ''; $('#descargar').hidden = !todos.length;
+  $('#elegir').hidden = !puedeCarpeta || lectura || !!aviso0; document.body.classList.toggle('lectura', lectura); $('#elegir').title = carpeta ? `Carpeta actual: ${carpeta.name}` : ''; $('#descargar').hidden = !todos.length;
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.vista === vista));
   $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes }[vista](k) + (vista === 'resumen' ? '' : ignorados());
   document.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.dataset.w + '%'; });
@@ -271,6 +280,7 @@ function anotar({ x, real }, previo, datos) {
 }
 async function cargar(files, tipo) {
   if (ocupado) return decir('Espera a que termine la carga actual.');
+  if (lectura || aviso0) return;
   const pdfs = [...files].filter(f => /\.pdf$/i.test(f.name)), mal = [];
   if (!pdfs.length) return decir('Solo se pueden leer archivos PDF.');
   ocupado = true; let bien = 0, rep = 0;
@@ -457,6 +467,7 @@ const acciones = {
 };
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.closest('dialog')) return;
+  if (lectura && b.matches('[data-editar],[data-ok],[data-usar],[data-rel],[data-soltar],[data-buscar],[data-elegir],[data-a]:not([data-a=excel]):not([data-a=imprimir]):not([data-a=limpiar])')) return;
   const t = b.dataset, orden = id => D.ordenes.find(o => o.id === id), cot = id => D.cotizaciones.find(c => c.id === id);
   if (t.vista) cambiarVista(t.vista);
   else if (t.tabla) { tabla = t.tabla; pintar(); }
@@ -489,12 +500,21 @@ for (const ev of ['dragover', 'dragleave', 'drop']) document.addEventListener(ev
   if (ev === 'drop' && z) cargar(e.dataTransfer.files, z.dataset.zona);
 });
 
-try {
-  await traer();
-  if (puedeCarpeta) carpeta = await bd('readonly', s => s.get('carpeta')) || null;
-  permiso = !!carpeta && await carpeta.queryPermission({ mode: 'read' }) === 'granted';
-} catch { decir('Este navegador no permite guardar datos. Evita el modo incógnito.'); }
-navigator.storage?.persist?.();
+if (clave()) {
+  lectura = true;
+  try { const d = await leerCompartido(); if (d) D = { ...vacio(), ...d }; else throw 0; }
+  catch { lectura = false; aviso0 = 'Este link ya no sirve o está incompleto. Pide que te lo envíen otra vez.'; }
+} else {
+  try {
+    await traer();
+    if (puedeCarpeta) carpeta = await bd('readonly', s => s.get('carpeta')) || null;
+    permiso = !!carpeta && await carpeta.queryPermission({ mode: 'read' }) === 'granted';
+  } catch { decir('Este navegador no permite guardar datos. Evita el modo incógnito.'); }
+  // Quien llega sin carpeta propia y sin la clave no ve datos ni puede cargar los suyos; el dueño entra con #mi-carpeta
+  if (!carpeta && !todo().length && location.hash !== '#mi-carpeta' && await hayCompartido()) aviso0 = 'Para ver las cotizaciones, abre el link completo que te compartieron.';
+}
+addEventListener('hashchange', () => location.reload());
+if (!lectura) navigator.storage?.persist?.();
 prepararVisor(pdfjs);
 pintar();
 (async function vigilar() { await revisar(); setTimeout(vigilar, 15000); })();
