@@ -1,9 +1,9 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=7';
-import { buscarFecha } from './fechas.js?v=7';
-import { prepararVisor, verPDF } from './visor.js?v=7';
-import { montarRueda, girar } from './rueda.js?v=7';
-import { leerImagen } from './imagen.js?v=7';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=8';
+import { buscarFecha } from './fechas.js?v=8';
+import { prepararVisor, verPDF } from './visor.js?v=8';
+import { crearExcel, celda, columna, dia } from './excel.js?v=8';
+import { leerImagen } from './imagen.js?v=8';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -16,7 +16,7 @@ const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
 const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {} });
 
-let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', est = 'todas', orden = 'nueva', busca = '', enRueda = '', ocupado = false;
+let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', est = 'todas', orden = 'nueva', busca = '', tabla = 'hosp', ocupado = false;
 let carpeta = null, permiso = false, ultima = null;
 
 // --- Guardado en este navegador ---
@@ -99,27 +99,48 @@ const zona = (tipo, txt, sub) => `<div class="soltar" data-zona="${tipo}"><p><st
 function verResumen(k) {
   const dHosp = k.vigentes.filter(enHosp), sel = dHosp.filter(enMes);
   if (!cots().length) return '';
-  const oc = ords().filter(o => enHosp(o) && enMes(o)), sinRel = ords().filter(o => !k.porId.has(o.cotId)).length;
-  const rev = k.vigentes.filter(c => c.avisos.length).length;
-  let h = `<p class="mini">Lo ganado se cuenta en el mes de la cotización. Órdenes con fecha de este periodo: ${oc.length}, por ${S(suma(oc, o => o.total))}.</p>`;
+  const TABLAS = { hosp: 'Por hospital', mes: 'Por mes', anio: 'Por año', hospAnio: 'Hospital por año', hospMes: 'Hospital por mes' };
+  const conDatos = [...new Set([...cots().map(c => c.fecha.slice(0, 4)), ...(anio === 'todos' ? [] : [anio])])].filter(Boolean).sort();
+  const boton = (d, v, t, a) => `<button data-${d}="${v}" aria-pressed="${a}">${t}</button>`;
+  // Las tablas por año muestran siempre todos los años, así que ahí no hace falta elegir uno
+  const porAnio = tabla === 'anio' || tabla === 'hospAnio';
+  let h = `<div class="mando"><div class="estados" role="group" aria-label="Tabla">${Object.entries(TABLAS).map(([v, t]) => boton('tabla', v, t, tabla === v)).join('')}</div>${porAnio ? '' : `<div class="estados chicos" role="group" aria-label="Año">${boton('anio', 'todos', 'Todos los años', anio === 'todos')}${conDatos.map(a => boton('anio', a, a, anio === a)).join('')}</div>`}</div>`;
+  const solo = l => mes === 'todos' ? l : l.filter(c => c.fecha.slice(5, 7) === mes), nomHosp = c => c.hospital || 'Sin hospital', porMonto = (a, b) => b.cot - a.cot;
+  const enTabla = { hosp: sel, mes: dHosp.filter(enAnio), anio: solo(dHosp), hospAnio: solo(dHosp), hospMes: dHosp.filter(enAnio) }[tabla];
+  const deAnio = anio === 'todos' ? 'todos los años' : anio || 'sin fecha', deMes = mes === 'todos' ? '' : `, solo ${MES[+mes - 1].toLowerCase()}`;
+  h += `<h2>${TABLAS[tabla]}: ${{ hosp: periodo(), mes: deAnio, anio: 'todos los años' + deMes, hospAnio: 'todos los años' + deMes, hospMes: deAnio }[tabla]}</h2>`;
+  if (!enTabla.length) h += '<p class="nada">No hay cotizaciones en este periodo.</p>';
+  else if (tabla === 'hospAnio' || tabla === 'hospMes') {
+    const pos = tabla === 'hospAnio' ? [0, 4] : [5, 7], cols = tabla === 'hospMes' ? MES.map((m, i) => [String(i + 1).padStart(2, '0'), m.slice(0, 3)]) : [...new Set(enTabla.map(c => c.fecha.slice(0, 4)))].sort().map(a => [a, a || 'Sin fecha']);
+    h += matriz(k, enTabla, cols, c => c.fecha.slice(...pos));
+  } else {
+    const filas = tabla === 'hosp' ? agrupar(k, enTabla, c => claveHospital(c.hospital), nomHosp).sort(porMonto)
+      : tabla === 'mes' ? agrupar(k, enTabla, c => c.fecha.slice(0, 7), c => nomMes(c.fecha.slice(0, 7))).sort((a, b) => b.id.localeCompare(a.id))
+      : agrupar(k, enTabla, c => c.fecha.slice(0, 4), c => c.fecha.slice(0, 4) || 'Sin fecha').sort((a, b) => b.id.localeCompare(a.id));
+    h += '<p class="leyenda"><span><i></i>Cotizado</span><span><i class="g"></i>Ganado</span></p>' + tablaGrupo(filas, { hosp: 'Hospital', mes: 'Mes', anio: 'Año' }[tabla], { hosp: 'hosp', mes: 'mes', anio: 'veranio' }[tabla]);
+  }
+  const sinRel = ords().filter(o => !k.porId.has(o.cotId)).length, rev = k.vigentes.filter(c => c.avisos.length).length;
   if (sinRel) h += `<p class="nota">${sinRel} ${sinRel > 1 ? 'órdenes de compra no están relacionadas' : 'orden de compra no está relacionada'} con una cotización y no se cuentan como ganadas. <button class="t" data-vista="ordenes">Relacionar</button></p>`;
   if (rev) h += `<p class="nota">${rev} ${rev > 1 ? 'cotizaciones tienen' : 'cotización tiene'} datos por revisar. <button class="t" data-vista="cotizaciones">Revisar</button></p>`;
-  if (!sel.length) return h;
-  const leyenda = '<p class="leyenda"><span><i></i>Cotizado</span><span><i class="g"></i>Ganado</span></p>';
-  h += `<h2>Por hospital: ${esc(periodo())}</h2>` + leyenda + tablaGrupo(agrupar(k, sel, c => claveHospital(c.hospital), c => c.hospital || 'Sin hospital').sort((a, b) => b.cot - a.cot), 'Hospital', 'hosp');
-  h += '<h2>Por mes</h2>' + leyenda + tablaGrupo(agrupar(k, dHosp.filter(enAnio), c => c.fecha.slice(0, 7), c => nomMes(c.fecha.slice(0, 7))).sort((a, b) => b.id.localeCompare(a.id)), 'Mes', 'mes');
-  return h + '<h2>Exportar</h2><div class="acciones"><button data-a="excel">Descargar para Excel</button><button data-a="imprimir">Imprimir o guardar en PDF</button></div>';
+  return h + '<p class="mini">Lo ganado se cuenta en el mes de la cotización. <button class="t" data-a="imprimir">Imprimir esta tabla</button></p>';
+}
+// Un hospital por fila y un año o un mes por columna
+function matriz(k, lista, cols, clave) {
+  const g = new Map(), E = n => Math.round(n).toLocaleString('en-US');
+  for (const c of lista) {
+    const id = claveHospital(c.hospital); if (!g.has(id)) g.set(id, { id, nombre: c.hospital || 'Sin hospital', l: [] });
+    g.get(id).l.push(c);
+  }
+  const td = l => { const c = suma(l, c => c.total), w = suma(l, c => montoOC(k, c)); return `<td class="n"${l.length ? ` title="${plural(l.length, 'cotización', 'cotizaciones')}: ${S(c)}, ganado ${S(w)}"` : ''}>${l.length ? E(c) + (w ? `<span class="mini gana">${E(w)}</span>` : '') : ''}</td>`; };
+  const fila = l => cols.map(([v]) => td(l.filter(c => clave(c) === v))).join('') + td(l);
+  return `<p class="mini">Montos cotizados en S/, sin céntimos. En verde, lo ganado.</p><div class="tabla matriz"><table><thead><tr><th>Hospital</th>${cols.map(([, t]) => `<th class="n">${t}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>${[...g.values()].sort((a, b) => suma(b.l, c => c.total) - suma(a.l, c => c.total)).map(f => `<tr><td><button class="t" data-hosp="${esc(f.id)}">${esc(f.nombre)}</button></td>${fila(f.l)}</tr>`).join('')}</tbody><tfoot><tr><td>Total general</td>${fila(lista)}</tr></tfoot></table></div>`;
 }
 
-// --- Portada: el total del periodo y la rueda de hojas ---
-const COLORES = ['#0b5a63', '#8c2f1b', '#27408f', '#6b2458', '#1d5c3f', '#7a4a08'];
-const color = t => COLORES[[...t].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORES.length];
+// --- Portada: el total del periodo ---
 const chip = (t, c = '') => `<span class="chip ${c}">${t}</span>`;
 const plural = (n, u, v) => `${n} ${n === 1 ? u : v}`;
-let hojas = [];
 function verPortada(k) {
   const sel = k.vigentes.filter(c => enHosp(c) && enMes(c)), cot = suma(sel, c => c.total), gan = suma(sel, c => montoOC(k, c)), fav = sel.filter(c => k.ganado.has(c.id)).length;
-  hojas = [];
   if (!cots().length) return `<div class="titular"><h1>Cuánto cotizaste y cuánto ganaste, hospital por hospital</h1>${carpeta && permiso ? '<p>Aún no hay cotizaciones en la carpeta.</p>' : ''}</div>`;
   if (vista !== 'resumen') {
     const l = (vista === 'ordenes' ? ords() : cots()).filter(x => enHosp(x) && enMes(x));
@@ -128,32 +149,9 @@ function verPortada(k) {
   const cab = `<div class="titular"><p>Cotizado en ${esc(periodo())}</p><h1 class="monto">${S(cot)}</h1>
     <dl><div><dt>Ganado</dt><dd>${S(gan)}</dd></div><div><dt>Efectividad del monto</dt><dd>${pct(gan, cot)}</dd></div><div><dt>Favorables</dt><dd>${fav} de ${sel.length}</dd></div></dl></div>`;
   if (!sel.length) return cab + `<p class="nada">No hay cotizaciones en ${esc(periodo())}${hosp === 'todos' ? '' : ' para este hospital'}. <button data-a="limpiar">Ver todas</button></p>`;
-  // Con un hospital elegido, cada hoja es una de sus cotizaciones
-  const n = new Set(sel.map(c => claveHospital(c.hospital))).size;
-  hojas = hosp === 'todos'
-    ? agrupar(k, sel, c => claveHospital(c.hospital), c => c.hospital || 'Sin hospital').sort((a, b) => b.cot - a.cot).map((g, i) => ({ id: g.id, color: COLORES[(i + (i && i === n - 1 && i % 6 === 0 ? 3 : 0)) % 6], hosp: g.id, arriba: plural(g.n, 'cotización', 'cotizaciones'), nombre: g.nombre, monto: g.cot, gan: g.gan, chip: g.fav ? chip(plural(g.fav, 'favorable', 'favorables'), 'si') : chip('Sin orden de compra'), accion: 'Ver sus cotizaciones' }))
-    : sel.sort((a, b) => b.fecha.localeCompare(a.fecha)).map(c => ({ id: c.id, color: color(hosp), cot: c, arriba: fechaCorta(c.fecha), nombre: 'N.º ' + (c.numero || 'sin número'), monto: c.total, gan: montoOC(k, c), chip: k.ganado.has(c.id) ? chip('Favorable', 'si') : chip('Sin orden de compra'), accion: c.ruta && permiso ? 'Abrir el PDF' : 'Editar' }));
-  return cab + `<div class="rueda" id="rueda" role="group" aria-label="${hosp === 'todos' ? 'Hospitales' : 'Cotizaciones del hospital'}, usa las flechas para girar"><div class="disco"></div>${hojas.map(h => `<button class="hoja"><span class="arriba">${esc(h.arriba)}</span><b>${esc(h.nombre)}</b><span class="precio">${S(h.monto)}</span><span class="pista"><i data-w="${h.monto ? Math.min(100, h.gan / h.monto * 100) : 0}"></i></span><span class="ganado">Ganado ${S(h.gan)}</span>${h.chip}<span class="accion">${h.accion}</span></button>`).join('')}</div>
-    <div class="giro"><button data-girar="-1" aria-label="Anterior">‹</button><span id="lugar" aria-live="polite"></span><button data-girar="1" aria-label="Siguiente">›</button></div>`;
+  return cab;
 }
-function ponerRueda() {
-  const campo = c => document.documentElement.style.setProperty('--campo', c);
-  if (!hojas.length) return campo(hosp === 'todos' ? COLORES[0] : color(hosp));
-  montarRueda($('#rueda'), hojas.some(h => h.id === enRueda) ? hojas.findIndex(h => h.id === enRueda) : hojas.length < 8 ? Math.floor((hojas.length - 1) / 2) : 0, i => {
-    enRueda = hojas[i].id; campo(hojas[i].color); $('#lugar').textContent = `${i + 1} de ${hojas.length}`;
-  }, i => {
-    const h = hojas[i];
-    if ('hosp' in h) { hosp = h.hosp; cambiarVista('cotizaciones'); }
-    else if (h.cot.ruta && permiso) verDoc(h.cot); else editar(h.cot, 'cot');
-  });
-}
-// Cambio de sección con una franja diagonal
-function cambiarVista(v) {
-  if (v !== vista && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const f = $('#franja'); f.classList.remove('pasa'); f.offsetWidth; f.classList.add('pasa'); setTimeout(() => f.classList.remove('pasa'), 750);
-  }
-  vista = v; est = 'todas'; busca = ''; decir(''); pintar(); scrollTo(0, 0);
-}
+const cambiarVista = v => { vista = v; est = 'todas'; busca = ''; decir(''); pintar(); scrollTo(0, 0); };
 const verDoc = x => verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => archivoDe(x));
 // Orden y búsqueda de las listas; funcionan con cualquier año, mes y hospital elegidos
 const ORDENES = {
@@ -199,19 +197,20 @@ function verOrdenes(k) {
 
 const hora = f => f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
 function verCarpeta() {
-  const ign = todo().filter(x => x.ignorado && !x.fuera).length;
-  const extra = ign ? `<span class="mini">${ign} ${ign > 1 ? 'archivos marcados' : 'archivo marcado'} como "no contar". <button class="t" data-a="contar">Volver a contar</button></span>` : '';
-  if (!puedeCarpeta) return zona('cot', 'Arrastra aquí las cotizaciones y órdenes de compra', 'Este navegador no puede leer una carpeta. Usa Chrome o Edge en una computadora para que se carguen solas.') + extra;
-  if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF</strong></p><p class="mini">Se hace una sola vez. La página lee los archivos en tu computadora y no los sube a internet.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>` + extra;
-  if (!permiso) return `<div class="soltar"><p><strong>Chrome pide tu permiso para volver a leer la carpeta ${esc(carpeta.name)}</strong></p><p class="mini">Elige "Permitir en cada visita" para que no lo pregunte más.</p><button class="p" data-a="permitir">Dar permiso</button> <button data-a="conectar">Elegir otra carpeta</button></div>` + extra;
-  return `<div class="fuente"><span><strong>Carpeta ${esc(carpeta.name)}</strong><span class="mini" id="revision">${textoRevision()}</span>${extra}</span><button data-a="revisar">Revisar ahora</button><button data-a="conectar">Cambiar carpeta</button></div>`;
+  if (!puedeCarpeta) return zona('cot', 'Arrastra aquí las cotizaciones y órdenes de compra', 'Este navegador no puede leer una carpeta. Usa Chrome o Edge en una computadora para que se carguen solas.');
+  if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF</strong></p><p class="mini">Se hace una sola vez. La página lee los archivos en tu computadora y no los sube a internet.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>`;
+  if (!permiso) return `<div class="soltar"><p><strong>Chrome pide tu permiso para volver a leer la carpeta ${esc(carpeta.name)}</strong></p><p class="mini">Elige "Permitir en cada visita" para que no lo pregunte más.</p><button class="p" data-a="permitir">Dar permiso</button> <button data-a="conectar">Elegir otra carpeta</button></div>`;
+  return '';
 }
-const textoRevision = () => ultima ? `${cots().length} cotizaciones y ${ords().length} órdenes de compra. Se revisa sola cada 15 segundos (última vez: ${hora(ultima)})` : 'Revisando la carpeta…';
+const textoRevision = () => !carpeta || !permiso ? '' : ultima ? `Última vez: ${hora(ultima)}` : 'Revisando…';
+const ignorados = () => { const n = todo().filter(x => x.ignorado && !x.fuera).length; return n ? `<p class="mini">${plural(n, 'archivo marcado', 'archivos marcados')} como "no contar". <button class="t" data-a="contar">Volver a contar</button></p>` : ''; };
 
 function pintar() {
   const k = calcular(), todos = [...cots(), ...ords()], foco = document.activeElement?.id === 'busca' && document.activeElement.selectionStart;
-  const anios = [...new Set(['2026', '2027', '2028', '2029', '2030', ...todos.map(x => x.fecha.slice(0, 4))])].sort(), hs = new Map();
+  // Todos los años seguidos, desde el más antiguo que haya hasta 2030
+  const usados = todos.map(x => x.fecha.slice(0, 4)), desde = Math.min(2025, ...usados.filter(Boolean)), hasta = Math.max(2030, ...usados), hs = new Map();
   for (const x of todos) if (!hs.has(claveHospital(x.hospital))) hs.set(claveHospital(x.hospital), x.hospital || 'Sin hospital');
+  const anios = [...(usados.includes('') ? [''] : []), ...Array.from({ length: hasta - desde + 1 }, (_, i) => String(desde + i))];
   if (anio !== 'todos' && !anios.includes(anio)) anio = 'todos';
   if (anio === '') mes = 'todos';
   if (hosp !== 'todos' && !hs.has(hosp)) hosp = 'todos';
@@ -225,14 +224,15 @@ function pintar() {
   document.body.classList.toggle('sin', !cots().length);
   $('#portada').innerHTML = verPortada(k);
   $('#carpeta').innerHTML = verCarpeta();
-  // Mientras falta conectar la carpeta, el aviso va en la portada
-  const sitio = todos.length && (!puedeCarpeta || (carpeta && permiso)) ? $('main') : $('#conexion');
+  // Sin carpeta, la zona para soltar archivos va junto a las listas
+  const sitio = todos.length && !puedeCarpeta ? $('main') : $('#conexion');
   if ($('#carpeta').parentNode !== sitio) sitio.prepend($('#carpeta'));
+  $('#revision').textContent = textoRevision();
+  $('#elegir').hidden = !puedeCarpeta; $('#elegir').title = carpeta ? `Carpeta actual: ${carpeta.name}` : ''; $('#descargar').hidden = !todos.length;
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.vista === vista));
-  $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes}[vista](k);
+  $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes }[vista](k) + (vista === 'resumen' ? '' : ignorados());
   document.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.dataset.w + '%'; });
   document.querySelectorAll('.tabla table').forEach(t => { const n = [...t.rows[0].cells].map(c => c.textContent); t.querySelectorAll('tbody td, tfoot td').forEach(c => { c.dataset.l = n[c.cellIndex]; }); });
-  ponerRueda();
   if (foco !== false) { $('#busca')?.focus({ preventScroll: true }); $('#busca')?.setSelectionRange(foco, foco); }
 }
 const cambio = async () => { pintar(); await guardar(); };
@@ -337,7 +337,7 @@ async function revisarCarpeta() {
     if (e.name === 'NotAllowedError') permiso = false; else decir('No se pudo leer la carpeta. Comprueba que siga en el mismo lugar.');
     pintar();
   } finally { ocupado = false; }
-  const t = $('#revision'); if (t) t.textContent = textoRevision();
+  $('#revision').textContent = textoRevision();
 }
 async function usarCarpeta(h) {
   carpeta = h; permiso = true; ultima = null; fallidos.clear();
@@ -391,14 +391,46 @@ function bajar(partes, nombre, tipo) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(partes, { type: tipo })); a.download = nombre; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
+// Excel maestro: siempre lleva todo, sin importar los filtros de la pantalla
 function excel() {
-  const k = calcular(), limpio = v => typeof v === 'number' ? v.toFixed(2) : String(v ?? '').replace(/[\t\r\n]+/g, ' ').replace(/^([=+\-@])/, "'$1");
-  const filas = [['Mes', 'Fecha', 'Número', 'Hospital', 'Cotizado S/', 'Favorable', 'Ganado S/', 'Órdenes de compra', 'Archivo']];
-  for (const c of k.vigentes.filter(c => enHosp(c) && enMes(c)).sort((a, b) => a.fecha.localeCompare(b.fecha)))
-    filas.push([nomMes(c.fecha.slice(0, 7)), fechaCorta(c.fecha), c.numero, c.hospital, c.total, k.ganado.has(c.id) ? 'Sí' : 'No', montoOC(k, c), (k.ganado.get(c.id) || []).map(o => o.numero).join(' / '), c.archivo]);
-  const t = '\ufeff' + filas.map(f => f.map(limpio).join('\t')).join('\r\n'), b = new Uint8Array(t.length * 2);
-  for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); b[i * 2] = c & 255; b[i * 2 + 1] = c >> 8; }
-  bajar([b], `cotizaciones-${[anio, mes].filter(x => x && x !== 'todos').join('-') || 'todas'}.csv`, 'text/csv');
+  const k = calcular(), v = k.vigentes, H = 'cabeza', N = 'cabezaN', hoy = new Date();
+  const nomH = c => c.hospital || 'Sin hospital', nomA = a => a || 'Sin fecha', anioDe = c => c.fecha.slice(0, 4), porMonto = (a, b) => b.cot - a.cot;
+  const titulo = (t, nota) => [[celda(t, 'titulo')], [celda(nota, 'nota')], []];
+  // Tabla con totales por fórmula: cotizaciones, cotizado, favorables, ganado, efectividad
+  const grupoXL = (filas, cabezas, nombres, desde) => {
+    const n = cabezas.length, [c1, c2, c3, c4] = [0, 1, 2, 3].map(i => columna(n + i)), a = desde + 1, b = desde + filas.length, f = b + 1;
+    const ef = (r, x, s) => celda(x.cot ? x.gan / x.cot : 0, s, `IF(${c2}${r}=0,0,${c4}${r}/${c2}${r})`), t = q => suma(filas, q), S1 = c => `SUM(${c}${a}:${c}${b})`;
+    return [[...cabezas.map(c => celda(c, H)), ...['Cotizaciones', 'Cotizado', 'Favorables', 'Ganado', 'Efectividad'].map(c => celda(c, N))],
+      ...filas.map((x, i) => [...nombres(x), celda(x.n, 'entero'), celda(x.cot, 'monto'), celda(x.fav, 'entero'), celda(x.gan, 'monto'), ef(a + i, x, 'pct')]),
+      [celda('Total general', 'total'), ...Array(n - 1).fill(celda('', 'total')), celda(t(x => x.n), 'totalN', S1(c1)), celda(t(x => x.cot), 'totalM', S1(c2)), celda(t(x => x.fav), 'totalN', S1(c3)), celda(t(x => x.gan), 'totalM', S1(c4)), ef(f, { cot: t(x => x.cot), gan: t(x => x.gan) }, 'totalP')]];
+  };
+  const cruce = (lista, cols, clave) => {
+    const hs = agrupar(k, lista, c => claveHospital(c.hospital), nomH).sort(porMonto), u = columna(cols.length), z = columna(cols.length + 1), a = 5, b = 4 + hs.length;
+    return [[celda('Hospital', H), ...cols.map(([, t]) => celda(t, N)), celda('Total', N)],
+      ...hs.map((h, i) => { const l = lista.filter(c => claveHospital(c.hospital) === h.id); return [celda(h.nombre), ...cols.map(([q]) => { const m = l.filter(c => clave(c) === q); return celda(m.length ? suma(m, c => c.total) : '', 'monto'); }), celda(h.cot, 'montoN', `SUM(B${a + i}:${u}${a + i})`)]; }),
+      [celda('Total general', 'total'), ...cols.map(([q], i) => celda(suma(lista.filter(c => clave(c) === q), c => c.total), 'totalM', `SUM(${columna(i + 1)}${a}:${columna(i + 1)}${b})`)), celda(suma(lista, c => c.total), 'totalM', `SUM(${z}${a}:${z}${b})`)]];
+  };
+  const pAnio = agrupar(k, v, anioDe, c => nomA(anioDe(c))).sort((a, b) => a.id.localeCompare(b.id)), pHosp = agrupar(k, v, c => claveHospital(c.hospital), nomH).sort(porMonto);
+  const pMes = agrupar(k, v, c => c.fecha.slice(0, 7), c => c.fecha).sort((a, b) => a.id.localeCompare(b.id)), anios = pAnio.map(a => a.id);
+  const cot = suma(v, c => c.total), gan = suma(v, c => montoOC(k, c)), fav = v.filter(c => k.ganado.has(c.id)).length, oc = ords(), num = x => /^\d+$/.test(x) && x.length < 15 ? celda(+x, 'numero') : celda(x);
+  const hojas = [{ nombre: 'Resumen', anchos: [34, 15, 20, 13, 20, 13], filas: [...titulo('Resumen de cotizaciones y órdenes de compra', `Todos los años y hospitales. Generado el ${hoy.toLocaleDateString('es-PE')} a las ${hora(hoy)}`),
+    [celda('Total cotizado'), celda(cot, 'claveM')], [celda('Total ganado con orden de compra'), celda(gan, 'claveM')], [celda('Efectividad del monto'), celda(cot ? gan / cot : 0, 'claveP', 'IF(B4=0,0,B5/B4)')], [celda('Cotizaciones'), celda(v.length, 'clave')], [celda('Cotizaciones favorables'), celda(fav, 'clave')], [celda('Órdenes de compra recibidas'), celda(oc.length, 'clave')], [celda('Órdenes sin relacionar'), celda(oc.filter(o => !k.porId.has(o.cotId)).length, 'clave')], [],
+    ...grupoXL(pAnio, ['Año'], x => [num(x.nombre)], 12)] }];
+  hojas[0].anchos[1] = 24;
+  hojas.push({ nombre: 'Por hospital', congelar: 4, primera: true, filtro: `A4:F${4 + pHosp.length}`, anchos: [44, 14, 20, 13, 20, 13], filas: [...titulo('Por hospital', 'Todos los años, de mayor a menor monto cotizado'), ...grupoXL(pHosp, ['Hospital'], x => [celda(x.nombre)], 4)] });
+  hojas.push({ nombre: 'Por mes', congelar: 4, filtro: `A4:G${4 + pMes.length}`, anchos: [16, 16, 14, 20, 13, 20, 13], filas: [...titulo('Por mes', 'Lo ganado se cuenta en el mes de la cotización'), ...grupoXL(pMes, ['Año', 'Mes'], x => [num(nomA(x.id.slice(0, 4))), celda(x.id ? MES[+x.id.slice(5) - 1] : '')], 4)] });
+  hojas.push({ nombre: 'Hospital por año', congelar: 4, primera: true, anchos: [44, ...anios.map(() => 18), 20], filas: [...titulo('Hospital por año', 'Monto cotizado en S/'), ...cruce(v, anios.map(a => [a, nomA(a)]), anioDe)] });
+  for (const a of anios.filter(Boolean)) hojas.push({ nombre: a, congelar: 4, primera: true, anchos: [44, ...MES.map(() => 17), 19], filas: [...titulo(`Año ${a}: hospital por mes`, 'Monto cotizado en S/'), ...cruce(v.filter(c => anioDe(c) === a), MES.map((m, i) => [String(i + 1).padStart(2, '0'), m]), c => c.fecha.slice(5, 7))] });
+  const lc = cots().sort((a, b) => a.fecha.localeCompare(b.fecha)), fc = 4 + lc.length, partes = f => [num(nomA(f.slice(0, 4))), celda(f ? MES[+f.slice(5, 7) - 1] : '')];
+  hojas.push({ nombre: 'Cotizaciones', congelar: 4, filtro: lc.length ? `A4:J${fc}` : '', anchos: [11, 14, 14, 14, 42, 19, 18, 19, 24, 62], filas: [...titulo('Todas las cotizaciones', 'Las versiones anteriores aparecen, pero no se suman en ningún total'), [...['Año', 'Mes', 'Fecha', 'Número', 'Hospital'].map(c => celda(c, H)), celda('Cotizado', N), celda('Estado', H), celda('Ganado', N), celda('Órdenes de compra', H), celda('Archivo', H)],
+    ...lc.map(c => { const e = k.esVigente(c); return [...partes(c.fecha), dia(c.fecha), celda(c.numero || 'Sin número'), celda(nomH(c)), celda(c.total || 0, 'monto'), celda(!e ? 'Versión anterior' : k.ganado.has(c.id) ? 'Favorable' : 'Sin orden'), celda(e ? montoOC(k, c) : 0, 'monto'), celda(e ? (k.ganado.get(c.id) || []).map(o => o.numero).join(' / ') : ''), celda(c.archivo)]; }),
+    [celda('Total general', 'total'), ...Array(4).fill(celda('', 'total')), celda(cot, 'totalM', lc.length ? `SUMIF(G5:G${fc},"<>Versión anterior",F5:F${fc})` : ''), celda('', 'total'), celda(gan, 'totalM', lc.length ? `SUM(H5:H${fc})` : ''), celda('', 'total'), celda('', 'total')]] });
+  const lo = [...oc].sort((a, b) => a.fecha.localeCompare(b.fecha)), fo = 4 + lo.length;
+  hojas.push({ nombre: 'Órdenes de compra', congelar: 4, filtro: lo.length ? `A4:I${fo}` : '', anchos: [11, 14, 14, 16, 46, 19, 18, 22, 52], filas: [...titulo('Todas las órdenes de compra', 'El año y el mes son los de la fecha escrita en la orden'), [...['Año', 'Mes', 'Fecha', 'Orden', 'Hospital'].map(c => celda(c, H)), celda('Total', N), celda('Estado', H), celda('Cotización', H), celda('Archivo', H)],
+    ...lo.map(o => { const c = k.actual(o.cotId); return [...partes(o.fecha), dia(o.fecha), celda(o.numero || 'Sin número'), celda(nomH(o)), celda(o.total || 0, 'monto'), celda(c ? 'Relacionada' : 'Sin relacionar'), celda(c ? c.numero || 'Sin número' : ''), celda(o.archivo)]; }),
+    [celda('Total general', 'total'), ...Array(4).fill(celda('', 'total')), celda(suma(lo, o => o.total), 'totalM', lo.length ? `SUM(F5:F${fo})` : ''), ...Array(3).fill(celda('', 'total'))]] });
+  const f = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
+  bajar(crearExcel(hojas), `Excel maestro de cotizaciones ${f}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
 const acciones = {
   limpiar: () => { anio = mes = hosp = 'todos'; pintar(); },
@@ -409,7 +441,6 @@ const acciones = {
     await usarCarpeta(h);
   },
   permitir: async () => { if (await carpeta.requestPermission({ mode: 'read' }) === 'granted') { permiso = true; pintar(); await revisar(); } },
-  revisar: () => { fallidos.clear(); revisar(); },
   contar: async () => { for (const x of todo()) x.ignorado = false; await cambio(); },
   renombrar: async () => {
     const viejo = hosp, n = prompt('Nombre correcto. Si ya existe, ambos hospitales se unen:', $('#hospital').selectedOptions[0].text);
@@ -424,12 +455,14 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.closest('dialog')) return;
   const t = b.dataset, orden = id => D.ordenes.find(o => o.id === id), cot = id => D.cotizaciones.find(c => c.id === id);
   if (t.vista) cambiarVista(t.vista);
-  else if (t.girar) girar(+t.girar);
+  else if (t.tabla) { tabla = t.tabla; pintar(); }
+  else if (t.anio) { anio = t.anio; pintar(); }
+  else if ('veranio' in t) { anio = t.veranio; mes = 'todos'; tabla = 'mes'; pintar(); }
   else if (t.est) { est = t.est; pintar(); }
   else if (t.elegir) $(t.elegir === 'cot' ? '#archivosCot' : '#archivosOC').click();
   else if (t.a) acciones[t.a]();
   else if ('hosp' in t) { hosp = t.hosp; cambiarVista('cotizaciones'); }
-  else if ('mes' in t) { anio = t.mes.slice(0, 4); mes = t.mes.slice(5) || 'todos'; pintar(); scrollTo(0, 0); }
+  else if ('mes' in t) { anio = t.mes.slice(0, 4); mes = t.mes.slice(5) || 'todos'; tabla = 'hosp'; pintar(); }
   else if (t.ver) verDoc(cot(t.ver) || orden(t.ver));
   else if (t.editar) editar(cot(t.editar) || orden(t.editar), cot(t.editar) ? 'cot' : 'oc');
   else if (t.ok) { (cot(t.ok) || orden(t.ok)).avisos = []; await cambio(); }

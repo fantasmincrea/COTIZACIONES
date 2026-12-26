@@ -6,17 +6,17 @@
 <meta name="robots" content="noindex,nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data:; font-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Cotizaciones y órdenes de compra</title>
-<link rel="stylesheet" href="estilo.css?v=7">
+<link rel="stylesheet" href="estilo.css?v=8">
 </head>
 <body>
 <header>
   <div class="tope">
-    <strong>Cotizaciones</strong>
     <nav aria-label="Secciones">
       <button data-vista="resumen">Resumen</button>
       <button data-vista="cotizaciones">Cotizaciones</button>
       <button data-vista="ordenes">Órdenes de compra</button>
     </nav>
+    <div class="mandos"><small id="revision"></small><button id="descargar" data-a="excel" hidden>Descargar Excel</button><button id="elegir" data-a="conectar" hidden>Elegir carpeta</button></div>
     <div class="barra" hidden>
       <label>Año <select id="anio"></select></label>
       <label>Mes <select id="mes"></select></label>
@@ -25,14 +25,12 @@
   </div>
   <div id="portada"></div>
   <div id="conexion"></div>
-  <div class="rueda blancas" aria-hidden="true"><div class="disco"></div><div class="hoja"><i></i><i></i><i></i><i></i></div><div class="hoja"><i></i><i></i><i></i><i></i></div><div class="hoja"><i></i><i></i><i></i><i></i></div><div class="hoja"><i></i><i></i><i></i><i></i></div><div class="hoja"><i></i><i></i><i></i><i></i></div></div>
 </header>
 <main>
   <div id="carpeta"></div>
   <p id="estado" role="status" hidden></p>
   <div id="vista"><p id="arranque">Si este mensaje no desaparece, abre la página desde su link de internet: no funciona con doble clic en el archivo.</p></div>
 </main>
-<div id="franja" aria-hidden="true"></div>
 <input type="file" id="archivosCot" accept="application/pdf,.pdf" multiple hidden>
 <input type="file" id="archivosOC" accept="application/pdf,.pdf" multiple hidden>
 <datalist id="hospitales"></datalist>
@@ -45,6 +43,6 @@
   </div>
   <div id="hojas" tabindex="0"></div>
 </dialog>
-<script type="module" src="app.js?v=7"></script>
+<script type="module" src="app.js?v=8"></script>
 </body>
 </html>
