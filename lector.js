@@ -44,6 +44,7 @@ function buscarFecha(lineas) {
     const m = l.join(' ').match(/(?:^|\s)(\d{1,2})\s+(\d{1,2})\s+(20\d{2})\s*$/), f = m && fechaISO(m[1], m[2], m[3]);
     if (f) return f;
   }
+  if (dma >= 0 || lineas.some(l => /orden de compra.*gu[ií]a/i.test(l.join(' ')))) return '';
   // "Lima, 27 de Marzo de 2,024": la última del documento es la de la firma
   let hallada = '';
   for (const l of lineas) {
@@ -106,11 +107,12 @@ const hospitalDeArchivo = a => { const m = a.match(/^(\D.+?)\s*\(\s*\d/); return
 
 export function esOrden(lineas, archivo) {
   if (lineas.some(l => /orden de compra\s*-\s*gu[ií]a/i.test(l.join(' ')))) return true;
+  if (lineas.some(l => /\bN\S{0,2} Orden de Compra\s*:/i.test(l.join(' ')))) return true;
   if (lineas.some(l => /U\.?\s*M\.?\s*Nro/i.test(l.join(' ')))) return false;
   return /^(o\s*\/?\s*c\b|orden\b|45\d{8})/i.test(archivo);
 }
 
-export function leerCotizacion(lineas, archivo) {
+export function leerCotizacion(lineas, archivo, imagen) {
   const texto = lineas.map(l => l.join(' ')).join('\n'), avisos = [];
   const m = texto.match(/(?:U\.?\s*M\.?|COTIZACI[OÓ]N)\s*Nro\.?\s*:?\s*(\d{1,2})\s*[-,.]\s*(\d{1,4})\s*-\s*(\d{4})/i);
   const f = archivo.match(/\(\s*(\d{1,2})\s*[,.\-]\s*(\d{1,4})\s*\)/);
@@ -131,22 +133,32 @@ export function leerCotizacion(lineas, archivo) {
     avisos.push(`La fecha interna es de ${MESES[+fecha.slice(5, 7) - 1]}, pero el número ${numeroCot} parece de ${MESES[+n[1] - 1]}`);
   const hospital = hospitalDeArchivo(archivo) || hospitalDeTexto(lineas);
   if (!hospital) avisos.push('No se encontró el hospital');
+  if (imagen) avisos.push('Leída de una imagen: comprueba los datos');
   const v = archivo.match(/MOD\s*R?\s*(\d*)/i);
   return { archivo, numero: numeroCot, anio, fecha, hospital, total, items, avisos, version: v ? 1 + (+v[1] || 0) : 0 };
 }
 
-export function leerOrden(lineas, archivo) {
+export function leerOrden(lineas, archivo, imagen) {
   const texto = sinTildes(lineas.map(l => l.join(' ')).join('\n')), avisos = [];
-  const m = texto.match(/ORDEN(?:\s+DE)?\s+COMPRA[^\d\n]{0,60}(\d[\d\-]{2,})/i)
+  const essalud = texto.match(/essalud|seguro social de salud/i);
+  const red = essalud && texto.match(/\bRED (?:ASISTENCIAL|PRESTACIONAL) [A-Z ]{3,40}?(?=\s*(?:-|\n|$))/i);
+  const m = (essalud && texto.match(/\b(45\d{8})\b/)) || texto.match(/ORDEN(?:\s+DE)?\s+COMPRA[^\d\n]{0,60}(\d[\d\-]{2,})/i)
     || archivo.match(/(?:\bO\s*\/?\s*C\b|COMPRA)[^\d]{0,8}(\d+)/i) || archivo.match(/(\d{3,})/);
   const ue = lineas.map(l => l.join(' ')).join('\n').match(/UNIDAD EJECUTORA\s*:?\s*(?:\d+\s+)?([^\n]{4,110})/i);
   const items = buscarProductos(lineas), suma = redondo(items.reduce((s, i) => s + i.total, 0));
-  const escrito = buscarTotal(lineas), total = escrito === null ? suma : escrito, fecha = buscarFecha(lineas);
-  const hospital = ue ? nombrePropio(ue[1].replace(/\s+\d{1,2}\s+\d{1,2}\s+20\d{2}\s*$/, '').trim()) : hospitalDeTexto(lineas) || hospitalDeArchivo(archivo);
+  let escrito = buscarTotal(lineas);
+  if (escrito === null && imagen) {
+    // En hojas torcidas el rótulo TOTAL queda en otra fila: vale el mayor monto que se repite 3 veces
+    const montos = lineas.flat().filter(esMonto).map(numero).filter(Boolean);
+    escrito = montos.filter(v => montos.filter(x => x === v).length >= 3).sort((a, b) => b - a)[0] ?? null;
+  }
+  const total = escrito === null ? suma : escrito, fecha = buscarFecha(lineas);
+  const hospital = red ? nombrePropio(red[0]) : ue ? nombrePropio(ue[1].replace(/(\s+\d{1,2}){0,2}\s+20\d{2}\s*$/, '').trim()) : hospitalDeTexto(lineas) || hospitalDeArchivo(archivo);
   if (lineas.length < 4) avisos.push('El PDF está escaneado: escribe los datos a mano');
   else {
+    if (imagen) avisos.push('Leída de una imagen: comprueba número, fecha, hospital y total');
     if (!total) avisos.push('No se encontró el total');
-    else if (escrito === null || Math.abs(suma - total) > 0.05) avisos.push('Comprueba el total: los productos leídos no lo confirman');
+    else if ((escrito === null || Math.abs(suma - total) > 0.05) && lineas.flat().filter(s => numero(s) === total).length < 3) avisos.push('Comprueba el total: los productos leídos no lo confirman');
     if (!fecha) avisos.push('No se encontró la fecha');
     if (!hospital) avisos.push('No se encontró el hospital');
   }

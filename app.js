@@ -1,5 +1,6 @@
 import * as pdfjs from './lib/pdf.min.js';
 import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js';
+import { leerImagen, cerrarLector } from './imagen.js';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -111,7 +112,7 @@ function verCotizaciones(k) {
 function verOrdenes(k) {
   const l = D.ordenes.filter(o => enHosp(o) && enMes(o)).sort((a, b) => k.porId.has(a.cotId) - k.porId.has(b.cotId) || b.fecha.localeCompare(a.fecha));
   const fuera = D.ordenes.length - l.length;
-  return zona('oc', 'Arrastra aquí las órdenes de compra', 'Si el PDF es una foto o escaneo, tendrás que completar los datos a mano.') +
+  return zona('oc', 'Arrastra aquí las órdenes de compra', 'Las escaneadas también se leen, pero tardan más y debes comprobar los datos.') +
     `<div class="acciones"><button data-a="nuevaOC">Agregar a mano</button></div><h2>${l.length} órdenes de compra</h2>` + (fuera ? `<p class="mini">Hay ${fuera} más fuera del mes u hospital elegido.</p>` : '') +
     (l.length ? `<div class="tabla"><table><thead><tr><th>Orden</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th>Cotización</th><th></th></tr></thead><tbody>${l.map(o => {
       const c = k.actual(o.cotId); let rel;
@@ -151,25 +152,33 @@ async function cargar(files, tipo) {
   if (ocupado) return decir('Espera a que termine la carga actual.');
   files = [...files]; const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
   if (!pdfs.length) return decir('Solo se pueden leer archivos PDF.');
-  ocupado = true; let bien = 0, rep = 0; const mal = []; let otro = 0;
+  ocupado = true; let bien = 0, rep = 0; const mal = []; let otro = 0, fotos = 0;
   try {
     for (const [i, f] of pdfs.entries()) {
       decir(`Leyendo ${i + 1} de ${pdfs.length}: ${f.name}`);
       const huella = f.name + '|' + f.size;
-      if ([...D.cotizaciones, ...D.ordenes].some(x => x.huella === huella)) { rep++; continue; }
+      const previo = [...D.cotizaciones, ...D.ordenes].find(x => x.huella === huella);
+      // Las escaneadas que quedaron vacías en una carga anterior se vuelven a leer
+      if (previo && !(!previo.total && previo.avisos.some(a => /escaneado/.test(a)))) { rep++; continue; }
       try {
-        const lineas = await leerLineas(pdfjs, new Uint8Array(await f.arrayBuffer()));
+        let lineas = await leerLineas(pdfjs, new Uint8Array(await f.arrayBuffer())), imagen = false;
+        if (lineas.flat().join('').length < 40) {
+          decir(`Leyendo la imagen ${i + 1} de ${pdfs.length} (tarda unos segundos): ${f.name}`);
+          try { lineas = await leerImagen(pdfjs, new Uint8Array(await f.arrayBuffer())); imagen = true; fotos++; } catch (e) { console.warn('No se pudo leer la imagen', e); }
+        }
         // Si una orden cae entre las cotizaciones, se guarda donde corresponde
         const real = esOrden(lineas, f.name) ? 'oc' : lineas.some(l => /cotizaci[oó]n/i.test(l.join(' '))) ? 'cot' : tipo;
         if (real !== tipo) otro++;
-        const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name), lista = real === 'cot' ? D.cotizaciones : D.ordenes;
+        const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name, imagen), lista = real === 'cot' ? D.cotizaciones : D.ordenes;
         x.hospital = D.alias[claveHospital(x.hospital)] || x.hospital;
-        lista.push({ ...x, id: crypto.randomUUID(), huella, alta: Date.now() + i }); bien++;
+        const nuevo = { ...x, id: previo?.id || crypto.randomUUID(), huella, alta: Date.now() + i };
+        if (previo) { if (previo.cotId) nuevo.cotId = previo.cotId; for (const l of [D.cotizaciones, D.ordenes]) if (l.includes(previo)) l.splice(l.indexOf(previo), 1); }
+        lista.push(nuevo); bien++;
       } catch { mal.push(f.name); }
     }
-  } finally { ocupado = false; }
+  } finally { ocupado = false; cerrarLector(); }
   await cambio();
-  decir(`${bien} agregados.` + (otro ? ` ${otro} se guardaron en ${tipo === 'cot' ? 'Órdenes de compra' : 'Cotizaciones'}.` : '') + (rep ? ` ${rep} ya estaban cargados.` : '') + (files.length > pdfs.length ? ` ${files.length - pdfs.length} no eran PDF.` : '') + (mal.length ? ` No se pudieron leer: ${mal.join(', ')}.` : ''));
+  decir(`${bien} agregados.` + (fotos ? ` ${fotos} se leyeron de una imagen: compruébalos.` : '') + (otro ? ` ${otro} se guardaron en ${tipo === 'cot' ? 'Órdenes de compra' : 'Cotizaciones'}.` : '') + (rep ? ` ${rep} ya estaban cargados.` : '') + (files.length > pdfs.length ? ` ${files.length - pdfs.length} no eran PDF.` : '') + (mal.length ? ` No se pudieron leer: ${mal.join(', ')}.` : ''));
 }
 
 // --- Edición ---
