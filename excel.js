@@ -7,13 +7,13 @@ export const celda = (v, s = 'texto', f) => ({ v, s, f });
 export const dia = iso => iso ? celda(Date.parse(iso + 'T00:00:00Z') / 864e5 + 25569, 'fecha') : celda('Sin fecha');
 
 function estilos() {
-  const M = '&quot;S/&quot;\\ #,##0.00', borde = '<border><left/><right/><top/><bottom style="thin"><color rgb="FFDDE3E3"/></bottom><diagonal/></border>', sobre = '<border><left/><right/><top style="medium"><color rgb="FF0B5A63"/></top><bottom/><diagonal/></border>';
+  const M = '&quot;S/&quot;\\ #,##0.00', borde = '<border><left/><right/><top/><bottom style="thin"><color rgb="FFDDDFE2"/></bottom><diagonal/></border>', sobre = '<border><left/><right/><top style="medium"><color rgb="FF15181B"/></top><bottom/><diagonal/></border>';
   const f = (sz, color, b) => `<font>${b ? '<b/>' : ''}<sz val="${sz}"/><color rgb="FF${color}"/><name val="Calibri"/><family val="2"/></font>`;
   const xf = (num, font, fill, bor, al = '') => `<xf numFmtId="${num}" fontId="${font}" fillId="${fill}" borderId="${bor}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" ${al}/></xf>`;
   const d = 'horizontal="right"', c = 'horizontal="right" wrapText="1"';
   return `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="${M}"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy"/></numFmts>
-<fonts count="6">${f(11, '111B1D')}${f(18, '0B5A63', 1)}${f(10, '526063')}${f(11, 'FFFFFF', 1)}${f(11, '111B1D', 1)}${f(14, '0B5A63', 1)}</fonts>
-<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0B5A63"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2EEEF"/></patternFill></fill></fills>
+<fonts count="6">${f(11, '111B1D')}${f(18, '15181B', 1)}${f(10, '5B6167')}${f(11, 'FFFFFF', 1)}${f(11, '111B1D', 1)}${f(14, '15181B', 1)}</fonts>
+<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF15181B"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFECEEF0"/></patternFill></fill></fills>
 <borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border>${borde}${sobre}</borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
 <cellXfs count="${ESTILOS.length}">${[xf(0, 0, 0, 0), xf(0, 1, 0, 0), xf(0, 2, 0, 0), xf(0, 3, 2, 0, 'wrapText="1"'), xf(0, 3, 2, 0, c), xf(0, 0, 0, 1), xf(3, 0, 0, 1, d), xf(164, 0, 0, 1, d), xf(10, 0, 0, 1, d), xf(165, 0, 0, 1, 'horizontal="center"'), xf(0, 4, 3, 2), xf(3, 4, 3, 2, d), xf(164, 4, 3, 2, d), xf(10, 4, 3, 2, d), xf(3, 5, 0, 1, 'horizontal="left"'), xf(164, 5, 0, 1, 'horizontal="left"'), xf(10, 5, 0, 1, 'horizontal="left"'), xf(0, 0, 0, 1, 'horizontal="left"'), xf(164, 4, 0, 1, d)].join('')}</cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;

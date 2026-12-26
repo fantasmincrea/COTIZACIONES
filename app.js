@@ -1,10 +1,10 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=10';
-import { buscarFecha } from './fechas.js?v=10';
-import { prepararVisor, verPDF } from './visor.js?v=10';
-import { crearExcel, celda, columna, dia } from './excel.js?v=10';
-import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=10';
-import { leerImagen } from './imagen.js?v=10';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=11';
+import { buscarFecha } from './fechas.js?v=11';
+import { prepararVisor, verPDF } from './visor.js?v=11';
+import { crearExcel, celda, columna, dia } from './excel.js?v=11';
+import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=11';
+import { leerImagen } from './imagen.js?v=11';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -17,7 +17,7 @@ const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
 const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {} });
 
-let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', est = 'todas', orden = 'nueva', busca = '', tabla = 'hosp', ocupado = false;
+let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', est = 'todas', orden = 'nueva', busca = '', tabla = 'hosp', columnaG = '', sube = false, ocupado = false;
 // En la vista compartida (link con clave) solo se mira: no se guarda ni se cambia nada
 let lectura = false, aviso0 = '';
 let carpeta = null, permiso = false, ultima = null;
@@ -93,9 +93,12 @@ function agrupar(k, lista, clave, nombre) {
 // --- Vistas ---
 // Los ceros van en gris para que resalte lo que sí tiene monto
 const tdN = (v, t) => `<td class="n${v ? '' : ' cero'}">${t}</td>`;
+const VALOR = { nombre: f => f.nombre, n: f => f.n, cot: f => f.cot, fav: f => f.fav, gan: f => f.gan, ef: f => f.cot ? f.gan / f.cot : 0 };
 function tablaGrupo(filas, titulo, accion) {
+  if (columnaG) filas = [...filas].sort((a, b) => { const v = VALOR[columnaG], x = accion === 'hosp' || columnaG !== 'nombre' ? v(a) : a.id, y = accion === 'hosp' || columnaG !== 'nombre' ? v(b) : b.id; return (typeof x === 'string' ? x.localeCompare(y, 'es') : x - y) * (sube ? 1 : -1); });
+  const th = (c, t, n) => `<th${n ? ' class="n"' : ''}${columnaG === c ? ` aria-sort="${sube ? 'ascending' : 'descending'}"` : ''}><button data-columna="${c}" title="Ordenar">${t}</button></th>`;
   const max = Math.max(1, ...filas.map(f => Math.max(f.cot, f.gan))), t = f => suma(filas, f);
-  return `<div class="tabla grupo"><table><thead><tr><th>${titulo}</th><th class="n">Cotizaciones</th><th class="n">Cotizado</th><th class="n">Favorables</th><th class="n">Ganado</th><th class="n">Efectividad</th><th>Ganado sobre cotizado</th></tr></thead><tbody>` +
+  return `<div class="tabla grupo"><table><thead><tr>${th('nombre', titulo)}${th('n', 'Cotizaciones', 1)}${th('cot', 'Cotizado', 1)}${th('fav', 'Favorables', 1)}${th('gan', 'Ganado', 1)}${th('ef', 'Efectividad', 1)}<th>Ganado sobre cotizado</th></tr></thead><tbody>` +
     filas.map(f => `<tr><td><button class="t" data-${accion}="${esc(f.id)}">${esc(f.nombre)}</button></td><td class="n">${f.n}</td><td class="n">${S(f.cot)}</td>${tdN(f.fav, f.fav)}${tdN(f.gan, S(f.gan))}${tdN(f.gan, pct(f.gan, f.cot))}
     <td class="colbarra"><div class="pista" data-w="${f.cot / max * 100}" title="${esc(f.nombre)}: ganado ${S(f.gan)} de ${S(f.cot)}"><i data-w="${f.cot ? Math.min(100, f.gan / f.cot * 100) : 0}"></i></div></td></tr>`).join('') +
     `</tbody><tfoot><tr><td>Total general</td><td class="n">${t(f => f.n)}</td><td class="n">${S(t(f => f.cot))}</td><td class="n">${t(f => f.fav)}</td><td class="n">${S(t(f => f.gan))}</td><td class="n">${pct(t(f => f.gan), t(f => f.cot))}</td><td></td></tr></tfoot></table></div>`;
@@ -145,6 +148,18 @@ function matriz(k, lista, cols, clave) {
 // --- Portada: el total del periodo ---
 const chip = (t, c = '') => `<span class="chip ${c}">${t}</span>`;
 const plural = (n, u, v) => `${n} ${n === 1 ? u : v}`;
+// Gráfico de la portada: años, y al tocar un año, sus meses. Al tocar un mes se filtra todo
+const corto = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e3 ? Math.round(n / 1e3) + ' mil' : n ? String(Math.round(n)) : '';
+function grafico(k) {
+  const l = k.vigentes.filter(c => enHosp(c) && enAnio(c) && c.fecha), porMes = anio !== 'todos';
+  if (!l.length) return '';
+  const as = l.map(c => +c.fecha.slice(0, 4)), min = Math.min(...as), cl = porMes ? MES.map((m, i) => [String(i + 1).padStart(2, '0'), m.slice(0, 3), m]) : Array.from({ length: Math.max(...as) - min + 1 }, (_, i) => [String(min + i), String(min + i), String(min + i)]);
+  const d = cl.map(([id, t, largo]) => { const x = l.filter(c => (porMes ? c.fecha.slice(5, 7) : c.fecha.slice(0, 4)) === id); return { id, t, largo, n: x.length, cot: suma(x, c => c.total), gan: suma(x, c => montoOC(k, c)) }; }), max = Math.max(1, ...d.map(x => Math.max(x.cot, x.gan)));
+  return `<div class="grafico"><div class="gcab"><span>${porMes ? 'Cotizado por mes en ' + anio : 'Cotizado por año'}</span>${porMes ? '<button data-barra="todos">Ver todos los años</button>' : ''}<span class="leyenda"><span><i></i>Cotizado</span><span><i class="g"></i>Ganado</span></span></div>
+    <div class="barras">${d.map(x => `<button data-barra="${x.id}"${x.n ? '' : ' disabled'} class="${porMes && mes !== 'todos' && mes !== x.id ? 'apagada' : ''}" aria-label="${x.largo}: ${plural(x.n, 'cotización', 'cotizaciones')}, ${S(x.cot)} cotizado, ${S(x.gan)} ganado"${porMes ? ` aria-pressed="${mes === x.id}"` : ''}>
+      <span class="globo"><b>${x.largo}</b>${plural(x.n, 'cotización', 'cotizaciones')}<br>Cotizado ${S(x.cot)}<br>Ganado ${S(x.gan)}</span><span class="valor">${corto(x.cot)}</span><span class="col"><i data-h="${x.cot / max * 100}"></i>${x.gan ? `<i class="g" data-h="${x.gan / max * 100}"></i>` : ''}</span><span class="pieb">${x.t}</span></button>`).join('')}</div></div>`;
+}
+let portadaAntes = '';
 function verPortada(k) {
   const sel = k.vigentes.filter(c => enHosp(c) && enMes(c)), cot = suma(sel, c => c.total), gan = suma(sel, c => montoOC(k, c)), fav = sel.filter(c => k.ganado.has(c.id)).length;
   if (!cots().length) return `<div class="titular"><h1>Cuánto cotizaste y cuánto ganaste, hospital por hospital</h1>${carpeta && permiso ? '<p>Aún no hay cotizaciones en la carpeta.</p>' : ''}</div>`;
@@ -152,8 +167,8 @@ function verPortada(k) {
     const l = (vista === 'ordenes' ? ords() : cots()).filter(x => enHosp(x) && enMes(x));
     return `<div class="titular"><h1>${vista === 'ordenes' ? plural(l.length, 'orden de compra', 'órdenes de compra') : plural(l.length, 'cotización', 'cotizaciones')}</h1><p>${S(vista === 'ordenes' ? suma(l, o => o.total) : cot)} en ${esc(periodo())}${vista === 'ordenes' ? '' : ', sin repetir versiones'}</p></div>`;
   }
-  const cab = `<div class="titular"><p>Cotizado en ${esc(periodo())}</p><h1 class="monto">${S(cot)}</h1>
-    <dl><div><dt>Ganado</dt><dd>${S(gan)}</dd></div><div><dt>Efectividad del monto</dt><dd>${pct(gan, cot)}</dd></div><div><dt>Favorables</dt><dd>${fav} de ${sel.length}</dd></div></dl></div>`;
+  const cab = `<div class="titular doble"><div><p>Cotizado en ${esc(periodo())}</p><h1 class="monto">${S(cot)}</h1>
+    <dl><div><dt>Ganado</dt><dd>${S(gan)}</dd></div><div><dt>Efectividad del monto</dt><dd>${pct(gan, cot)}</dd></div><div><dt>Favorables</dt><dd>${fav} de ${sel.length}</dd></div></dl></div>${grafico(k)}</div>`;
   if (!sel.length) return cab + `<p class="nada">No hay cotizaciones en ${esc(periodo())}${hosp === 'todos' ? '' : ' para este hospital'}. <button data-a="limpiar">Ver todas</button></p>`;
   return cab;
 }
@@ -170,6 +185,7 @@ const ORDENES = {
 };
 const ordenar = l => l.sort((a, b) => ORDENES[orden][1](a, b) || ORDENES.nueva[1](a, b) || a.numero.localeCompare(b.numero));
 const halla = x => { const t = claveHospital(busca), n = busca.replace(/[^\d]/g, ''); return !busca.trim() || (t && claveHospital(`${x.numero} ${x.hospital} ${x.archivo}`).includes(t)) || (n.length > 1 && !/[a-z]/i.test(busca) && (x.numero + '|' + (x.total || 0).toFixed(2)).replace(/[^\d|]/g, '').includes(n)); };
+const thL = (t, a, b, n) => `<th${n ? ' class="n"' : ''}${orden === a || orden === b ? ` aria-sort="${orden === 'antigua' || orden === 'menor' || orden === 'hospital' || orden === 'numero' ? 'ascending' : 'descending'}"` : ''}><button data-orden="${orden === a ? b : a}" title="Ordenar">${t}</button></th>`;
 const herramientas = l => `<div class="acciones filtros"><label>Ordenar por <select id="orden">${Object.entries(ORDENES).map(([v, [t]]) => `<option value="${v}"${v === orden ? ' selected' : ''}>${t}</option>`).join('')}</select></label><label>Buscar <input id="busca" type="search" placeholder="Número, hospital o monto" value="${esc(busca)}"></label><span class="mini">${l.length} en la lista, por ${S(suma(l, x => x.total))}</span></div>`;
 const estados = (l, botones) => `<div class="mando"><div class="estados" role="group" aria-label="Estado">${l.map(([id, t, n]) => `<button data-est="${id}" aria-pressed="${est === id}">${t} <b>${n}</b></button>`).join('')}</div><div class="acciones">${botones}</div></div>`;
 
@@ -178,7 +194,7 @@ function verCotizaciones(k) {
   const base = cots().filter(c => enHosp(c) && enMes(c)), es = { todas: () => true, si: c => k.esVigente(c) && k.ganado.has(c.id), no: c => k.esVigente(c) && !k.ganado.has(c.id), revisar: c => c.avisos.length > 0 };
   const l = ordenar(base.filter(es[est]).filter(halla));
   return estados([['todas', 'Todas'], ['si', 'Favorables'], ['no', 'Sin orden'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length]), `${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}<button data-a="nuevaCot">Agregar a mano</button>`) + herramientas(l) +
-    (l.length ? `<div class="tabla lista"><table><thead><tr><th>Número</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th>Estado</th><th></th></tr></thead><tbody>${l.map(c => {
+    (l.length ? `<div class="tabla lista"><table><thead><tr>${thL('Número', 'numero', 'numero')}${thL('Fecha', 'nueva', 'antigua')}${thL('Hospital', 'hospital', 'hospital')}${thL('Total', 'mayor', 'menor', 1)}<th>Estado</th><th></th></tr></thead><tbody>${l.map(c => {
       const v = k.esVigente(c);
       return `<tr class="${v ? '' : 'vieja'}"><td class="num">${esc(c.numero || 'Sin número')}</td><td>${fechaCorta(c.fecha)}</td><td><b>${esc(c.hospital || 'Sin hospital')}</b><span class="mini arch" title="${esc(c.archivo)}">${esc(c.archivo)}</span>${c.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}${v ? '' : '<span class="mini">Versión anterior: no se suma</span>'}</td><td class="n">${S(c.total)}</td><td>${!v ? '–' : k.ganado.has(c.id) ? chip('Favorable', 'si') + `<span class="mini">${S(montoOC(k, c))}</span>` : chip('Sin orden')}</td>
       <td class="acc">${c.avisos.length ? `<button class="t" data-ok="${c.id}">Está bien</button>` : ''}${v ? '' : `<button class="t" data-usar="${c.id}">Usar esta</button>`}<button class="t" data-editar="${c.id}">Editar</button>${botonVer(c)}</td></tr>`;
@@ -190,7 +206,7 @@ function verOrdenes(k) {
   const l = ordenar(base.filter(es[est]).filter(halla));
   const fuera = ords().length - base.length;
   return estados([['todas', 'Todas'], ['si', 'Relacionadas'], ['no', 'Sin relacionar'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length]), '<button data-a="nuevaOC">Agregar a mano</button>') + herramientas(l) + (fuera ? `<p class="mini">Hay ${fuera} más fuera del año, mes u hospital elegido.</p>` : '') +
-    (l.length ? `<div class="tabla lista"><table><thead><tr><th>Orden</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th>Cotización</th><th></th></tr></thead><tbody>${l.map(o => {
+    (l.length ? `<div class="tabla lista"><table><thead><tr>${thL('Orden', 'numero', 'numero')}${thL('Fecha', 'nueva', 'antigua')}${thL('Hospital', 'hospital', 'hospital')}${thL('Total', 'mayor', 'menor', 1)}<th>Cotización</th><th></th></tr></thead><tbody>${l.map(o => {
       const c = k.actual(o.cotId); let rel;
       if (c) rel = `${chip('Relacionada', 'si')} ${esc(c.numero || 'Sin número')} · ${esc(c.hospital)}<span class="mini">${fechaCorta(c.fecha)} · ${S(c.total)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
       else {
@@ -235,7 +251,9 @@ function pintar() {
   $('#hospitales').innerHTML = orden.map(([, t]) => `<option value="${esc(t)}">`).join('');
   $('.barra').hidden = !todos.length;
   document.body.classList.toggle('sin', !cots().length);
-  $('#portada').innerHTML = verPortada(k);
+  // Solo se redibuja si cambió, para no repetir la animación del gráfico
+  const portada = verPortada(k);
+  if (portada !== portadaAntes) $('#portada').innerHTML = portadaAntes = portada;
   $('#carpeta').innerHTML = verCarpeta();
   // Sin carpeta, la zona para soltar archivos va junto a las listas
   const sitio = todos.length && !puedeCarpeta && !lectura ? $('main') : $('#conexion');
@@ -245,6 +263,7 @@ function pintar() {
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.vista === vista));
   $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes }[vista](k) + (vista === 'resumen' ? '' : ignorados());
   document.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.dataset.w + '%'; });
+  document.querySelectorAll('[data-h]').forEach(e => { e.style.height = e.dataset.h + '%'; });
   document.querySelectorAll('.tabla table').forEach(t => { const n = [...t.rows[0].cells].map(c => c.textContent); t.querySelectorAll('tbody td, tfoot td').forEach(c => { c.dataset.l = n[c.cellIndex]; }); });
   if (foco !== false) { $('#busca')?.focus({ preventScroll: true }); $('#busca')?.setSelectionRange(foco, foco); }
 }
@@ -468,22 +487,25 @@ const acciones = {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.closest('dialog')) return;
   if (lectura && b.matches('[data-editar],[data-ok],[data-usar],[data-rel],[data-soltar],[data-buscar],[data-elegir],[data-a]:not([data-a=excel]):not([data-a=imprimir]):not([data-a=limpiar])')) return;
-  const t = b.dataset, orden = id => D.ordenes.find(o => o.id === id), cot = id => D.cotizaciones.find(c => c.id === id);
+  const t = b.dataset, oc = id => D.ordenes.find(o => o.id === id), cot = id => D.cotizaciones.find(c => c.id === id);
   if (t.vista) cambiarVista(t.vista);
-  else if (t.tabla) { tabla = t.tabla; pintar(); }
+  else if (t.tabla) { tabla = t.tabla; columnaG = ''; pintar(); }
+  else if (t.columna) { sube = columnaG === t.columna ? !sube : t.columna === 'nombre'; columnaG = t.columna; pintar(); }
+  else if (t.orden) { orden = t.orden; pintar(); }
+  else if (t.barra) { if (t.barra === 'todos') { anio = mes = 'todos'; } else if (t.barra.length === 4) { anio = t.barra; mes = 'todos'; } else mes = mes === t.barra ? 'todos' : t.barra; pintar(); document.querySelector(`[data-barra="${t.barra}"]`)?.focus({ preventScroll: true }); }
   else if ('veranio' in t) { anio = t.veranio; mes = 'todos'; tabla = 'mes'; pintar(); }
   else if (t.est) { est = t.est; pintar(); }
   else if (t.elegir) $(t.elegir === 'cot' ? '#archivosCot' : '#archivosOC').click();
   else if (t.a) acciones[t.a]();
   else if ('hosp' in t) { hosp = t.hosp; cambiarVista('cotizaciones'); }
   else if ('mes' in t) { anio = t.mes.slice(0, 4); mes = t.mes.slice(5) || 'todos'; tabla = 'hosp'; pintar(); }
-  else if (t.ver) verDoc(cot(t.ver) || orden(t.ver));
-  else if (t.editar) editar(cot(t.editar) || orden(t.editar), cot(t.editar) ? 'cot' : 'oc');
-  else if (t.ok) { (cot(t.ok) || orden(t.ok)).avisos = []; await cambio(); }
+  else if (t.ver) verDoc(cot(t.ver) || oc(t.ver));
+  else if (t.editar) editar(cot(t.editar) || oc(t.editar), cot(t.editar) ? 'cot' : 'oc');
+  else if (t.ok) { (cot(t.ok) || oc(t.ok)).avisos = []; await cambio(); }
   else if (t.usar) { cot(t.usar).preferida = Date.now(); await cambio(); }
-  else if (t.rel) { orden(t.rel).cotId = t.cot; await cambio(); }
-  else if (t.soltar) { delete orden(t.soltar).cotId; await cambio(); }
-  else if (t.buscar) elegirCot(orden(t.buscar));
+  else if (t.rel) { oc(t.rel).cotId = t.cot; await cambio(); }
+  else if (t.soltar) { delete oc(t.soltar).cotId; await cambio(); }
+  else if (t.buscar) elegirCot(oc(t.buscar));
 });
 $('#vista').addEventListener('change', e => {
   if (e.target.id === 'anioTabla') { anio = e.target.value; pintar(); $('#anioTabla')?.focus({ preventScroll: true }); }
