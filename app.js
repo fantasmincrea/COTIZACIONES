@@ -1,6 +1,6 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=3';
-import { leerImagen, cerrarLector } from './imagen.js?v=3';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=4';
+import { leerImagen } from './imagen.js?v=4';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -11,9 +11,10 @@ const MES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','
 const nomMes = m => m ? MES[+m.slice(5) - 1] + ' ' + m.slice(0, 4) : 'Sin fecha';
 const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
-const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {}, respaldo: '' });
+const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {} });
 
 let D = vacio(), vista = 'resumen', mes = 'todos', hosp = 'todos', ocupado = false;
+let carpeta = null, permiso = false, ultima = null;
 
 // --- Guardado en este navegador ---
 const abrir = () => new Promise((ok, mal) => {
@@ -30,24 +31,31 @@ async function bd(modo, f) {
     });
   } finally { b.close(); }
 }
+// Si la página está abierta en dos pestañas, ambas muestran lo último guardado
+const aviso = new BroadcastChannel('cotizaciones');
+const traer = async () => { D = { ...vacio(), ...(await bd('readonly', s => s.get('todo'))) }; };
+aviso.onmessage = async () => { if (!ocupado && !$('#dialogo').open) { await traer(); pintar(); } };
 async function guardar() {
-  try { await bd('readwrite', s => s.put(D, 'todo')); }
-  catch { decir('No se pudo guardar en este navegador. Descarga un respaldo antes de cerrar la página.'); }
+  try { await bd('readwrite', s => s.put(D, 'todo')); aviso.postMessage(1); }
+  catch { decir('No se pudo guardar en este navegador. Revisa que no estés en modo incógnito.'); }
 }
 function decir(t) { const e = $('#estado'); e.textContent = t; e.hidden = !t; }
 
 // --- Cálculos ---
+// Lo que ya no está en la carpeta o se marcó como "no contar" se conserva, pero no se muestra ni se suma
+const activos = l => l.filter(x => !x.fuera && !x.ignorado);
+const cots = () => activos(D.cotizaciones), ords = () => activos(D.ordenes), todo = () => [...D.cotizaciones, ...D.ordenes];
 const grupo = c => c.numero ? `${c.anio}|${c.numero}|${claveHospital(c.hospital)}` : c.id;
 function calcular() {
   const vig = new Map(), porId = new Map();
   const peso = c => [c.preferida || 0, c.version || 0, c.alta || 0];
-  for (const c of D.cotizaciones) {
+  for (const c of cots()) {
     porId.set(c.id, c);
     const a = vig.get(grupo(c)), x = peso(c), y = a && peso(a), i = a ? x.findIndex((v, k) => v !== y[k]) : 0;
     if (!a || (i >= 0 && x[i] > y[i])) vig.set(grupo(c), c);
   }
   const ganado = new Map();
-  for (const o of D.ordenes) {
+  for (const o of ords()) {
     const c = porId.get(o.cotId); if (!c) continue;
     const v = vig.get(grupo(c)); if (!ganado.has(v.id)) ganado.set(v.id, []);
     ganado.get(v.id).push(o);
@@ -81,9 +89,9 @@ const zona = (tipo, txt, sub) => `<div class="soltar" data-zona="${tipo}"><p><st
 
 function verResumen(k) {
   const dHosp = k.vigentes.filter(enHosp), sel = dHosp.filter(enMes);
-  if (!D.cotizaciones.length) return zona('cot', 'Arrastra aquí todas las cotizaciones y órdenes de compra del mes', 'Se leen en tu computadora. No se suben a internet.');
+  if (!cots().length) return carpeta ? '<p>Aún no hay cotizaciones en la carpeta.</p>' : '';
   const cot = suma(sel, c => c.total), gan = suma(sel, c => montoOC(k, c)), fav = sel.filter(c => k.ganado.has(c.id)).length;
-  const oc = D.ordenes.filter(o => enHosp(o) && enMes(o)), sinRel = D.ordenes.filter(o => !k.porId.has(o.cotId)).length;
+  const oc = ords().filter(o => enHosp(o) && enMes(o)), sinRel = ords().filter(o => !k.porId.has(o.cotId)).length;
   const rev = k.vigentes.filter(c => c.avisos.length).length;
   let h = `<div class="cifras"><div><span>Cotizado</span><strong>${S(cot)}</strong><small>${sel.length} cotizaciones</small></div>
     <div><span>Ganado</span><strong>${S(gan)}</strong><small>Con orden de compra</small></div>
@@ -99,9 +107,8 @@ function verResumen(k) {
 }
 
 function verCotizaciones(k) {
-  const l = D.cotizaciones.filter(c => enHosp(c) && enMes(c)).sort((a, b) => (b.avisos.length > 0) - (a.avisos.length > 0) || b.fecha.localeCompare(a.fecha) || b.numero.localeCompare(a.numero));
-  return zona('cot', 'Arrastra aquí las cotizaciones', 'Puedes soltar las 250 juntas. Las repetidas no se agregan.') +
-    `<div class="acciones"><button data-a="nuevaCot">Agregar a mano</button>${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}</div><h2>${l.length} cotizaciones</h2>` +
+  const l = cots().filter(c => enHosp(c) && enMes(c)).sort((a, b) => (b.avisos.length > 0) - (a.avisos.length > 0) || b.fecha.localeCompare(a.fecha) || b.numero.localeCompare(a.numero));
+  return `<div class="acciones"><button data-a="nuevaCot">Agregar a mano</button>${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}</div><h2>${l.length} cotizaciones</h2>` +
     (l.length ? `<div class="tabla"><table><thead><tr><th>Número</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th class="n">Ganado</th><th></th></tr></thead><tbody>${l.map(c => {
       const v = k.esVigente(c);
       return `<tr class="${v ? '' : 'vieja'}"><td>${esc(c.numero || 'Sin número')}</td><td>${fechaCorta(c.fecha)}</td><td>${esc(c.hospital || 'Sin hospital')}<span class="mini">${esc(c.archivo)}</span>${c.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}${v ? '' : '<span class="mini">Versión anterior: no se suma</span>'}</td><td class="n">${S(c.total)}</td><td class="n">${v && k.ganado.has(c.id) ? S(montoOC(k, c)) : '–'}</td>
@@ -110,10 +117,9 @@ function verCotizaciones(k) {
 }
 
 function verOrdenes(k) {
-  const l = D.ordenes.filter(o => enHosp(o) && enMes(o)).sort((a, b) => k.porId.has(a.cotId) - k.porId.has(b.cotId) || b.fecha.localeCompare(a.fecha));
-  const fuera = D.ordenes.length - l.length;
-  return zona('oc', 'Arrastra aquí las órdenes de compra', 'Las escaneadas también se leen, pero tardan más y debes comprobar los datos.') +
-    `<div class="acciones"><button data-a="nuevaOC">Agregar a mano</button></div><h2>${l.length} órdenes de compra</h2>` + (fuera ? `<p class="mini">Hay ${fuera} más fuera del mes u hospital elegido.</p>` : '') +
+  const l = ords().filter(o => enHosp(o) && enMes(o)).sort((a, b) => k.porId.has(a.cotId) - k.porId.has(b.cotId) || b.fecha.localeCompare(a.fecha));
+  const fuera = ords().length - l.length;
+  return `<div class="acciones"><button data-a="nuevaOC">Agregar a mano</button></div><h2>${l.length} órdenes de compra</h2>` + (fuera ? `<p class="mini">Hay ${fuera} más fuera del mes u hospital elegido.</p>` : '') +
     (l.length ? `<div class="tabla"><table><thead><tr><th>Orden</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th>Cotización</th><th></th></tr></thead><tbody>${l.map(o => {
       const c = k.actual(o.cotId); let rel;
       if (c) rel = `${esc(c.numero || 'Sin número')} · ${esc(c.hospital)}<span class="mini">${fechaCorta(c.fecha)} · ${S(c.total)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
@@ -125,12 +131,19 @@ function verOrdenes(k) {
     }).join('')}</tbody></table></div>` : '<p>No hay órdenes en este periodo.</p>');
 }
 
-const verRespaldo = () => `<h2>Copia de respaldo</h2><p>Los datos viven solo en este navegador. Si borras su historial o cambias de computadora, los pierdes: descarga una copia cada vez que termines de cargar.</p>
-  <p>Último respaldo: ${D.respaldo ? esc(D.respaldo) : 'ninguno'}</p>
-  <div class="acciones"><button class="p" data-a="bajar">Descargar respaldo</button><button data-a="subir">Recuperar un respaldo</button><button class="peligro" data-a="borrarTodo">Borrar todos los datos</button></div>`;
+const hora = f => f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
+function verCarpeta() {
+  const ign = todo().filter(x => x.ignorado && !x.fuera).length;
+  const extra = ign ? `<span class="mini">${ign} ${ign > 1 ? 'archivos marcados' : 'archivo marcado'} como "no contar". <button class="t" data-a="contar">Volver a contar</button></span>` : '';
+  if (!puedeCarpeta) return zona('cot', 'Arrastra aquí las cotizaciones y órdenes de compra', 'Este navegador no puede leer una carpeta. Usa Chrome o Edge en una computadora para que se carguen solas.') + extra;
+  if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF</strong></p><p class="mini">Se hace una sola vez. La página lee los archivos en tu computadora y no los sube a internet.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>` + extra;
+  if (!permiso) return `<div class="soltar"><p><strong>Chrome pide tu permiso para volver a leer la carpeta ${esc(carpeta.name)}</strong></p><p class="mini">Elige "Permitir en cada visita" para que no lo pregunte más.</p><button class="p" data-a="permitir">Dar permiso</button> <button data-a="conectar">Elegir otra carpeta</button></div>` + extra;
+  return `<div class="fuente"><span><strong>Carpeta ${esc(carpeta.name)}</strong><span class="mini" id="revision">${textoRevision()}</span>${extra}</span><button data-a="revisar">Revisar ahora</button><button data-a="conectar">Cambiar carpeta</button></div>`;
+}
+const textoRevision = () => ultima ? `${cots().length} cotizaciones y ${ords().length} órdenes de compra. Se revisa sola cada 15 segundos (última vez: ${hora(ultima)})` : 'Revisando la carpeta…';
 
 function pintar() {
-  const k = calcular(), todos = [...D.cotizaciones, ...D.ordenes];
+  const k = calcular(), todos = [...cots(), ...ords()];
   const meses = [...new Set(todos.map(x => x.fecha.slice(0, 7)))].sort().reverse(), hs = new Map();
   for (const x of todos) if (!hs.has(claveHospital(x.hospital))) hs.set(claveHospital(x.hospital), x.hospital || 'Sin hospital');
   if (mes !== 'todos' && !meses.includes(mes)) mes = 'todos';
@@ -140,45 +153,110 @@ function pintar() {
   const orden = [...hs].sort((a, b) => a[1].localeCompare(b[1], 'es'));
   $('#hospital').innerHTML = op('todos', 'Todos', hosp) + orden.map(([v, t]) => op(v, t, hosp)).join('');
   $('#hospitales').innerHTML = orden.map(([, t]) => `<option value="${esc(t)}">`).join('');
-  $('.barra').hidden = vista === 'respaldo' || !todos.length;
+  $('.barra').hidden = !todos.length;
+  $('#carpeta').innerHTML = verCarpeta();
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.vista === vista));
-  $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes, respaldo: verRespaldo }[vista](k);
+  $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes}[vista](k);
   document.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.dataset.w + '%'; });
 }
 const cambio = async () => { pintar(); await guardar(); };
 
-// --- Carga de PDF ---
+// --- Lectura de PDF ---
+async function leer(f, tipo, progreso) {
+  const bytes = async () => new Uint8Array(await f.arrayBuffer());
+  let lineas = await leerLineas(pdfjs, await bytes()), imagen = false;
+  if (lineas.flat().join('').length < 40) {
+    decir(`${progreso} Es una hoja escaneada: tarda unos segundos.`);
+    try { lineas = await leerImagen(pdfjs, await bytes()); imagen = true; } catch (e) { console.warn('No se pudo leer la imagen', e); }
+  }
+  const conocida = lineas.some(l => /cotizaci[oó]n/i.test(l.join(' ')));
+  const real = esOrden(lineas, f.name) ? 'oc' : conocida ? 'cot' : tipo || 'cot';
+  const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name, imagen);
+  if (real === 'cot' && !conocida && !tipo) x.avisos.unshift('No se reconoce como cotización ni como orden de compra');
+  x.hospital = D.alias[claveHospital(x.hospital)] || x.hospital;
+  if (real === 'oc' && x.numero && ords().some(o => o.archivo !== f.name && o.numero === x.numero && claveHospital(o.hospital) === claveHospital(x.hospital)))
+    x.avisos.push('Puede estar repetida: hay otra orden con el mismo número');
+  return { x, real };
+}
+function anotar({ x, real }, previo, datos) {
+  const destino = real === 'cot' ? D.cotizaciones : D.ordenes, otra = real === 'cot' ? D.ordenes : D.cotizaciones;
+  if (previo) {
+    Object.assign(previo, x, datos);
+    if (otra.includes(previo)) { otra.splice(otra.indexOf(previo), 1); destino.push(previo); }
+  } else destino.push({ ...x, ...datos, id: crypto.randomUUID(), alta: Date.now() });
+}
 async function cargar(files, tipo) {
   if (ocupado) return decir('Espera a que termine la carga actual.');
-  files = [...files]; const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
+  const pdfs = [...files].filter(f => /\.pdf$/i.test(f.name)), mal = [];
   if (!pdfs.length) return decir('Solo se pueden leer archivos PDF.');
-  ocupado = true; let bien = 0, rep = 0; const mal = []; let otro = 0, fotos = 0;
+  ocupado = true; let bien = 0, rep = 0;
   try {
     for (const [i, f] of pdfs.entries()) {
-      decir(`Leyendo ${i + 1} de ${pdfs.length}: ${f.name}`);
-      const huella = f.name + '|' + f.size;
-      const previo = [...D.cotizaciones, ...D.ordenes].find(x => x.huella === huella);
-      // Las escaneadas que quedaron vacías en una carga anterior se vuelven a leer
-      if (previo && !(!previo.total && previo.avisos.some(a => /escaneado/.test(a)))) { rep++; continue; }
-      try {
-        let lineas = await leerLineas(pdfjs, new Uint8Array(await f.arrayBuffer())), imagen = false;
-        if (lineas.flat().join('').length < 40) {
-          decir(`Leyendo la imagen ${i + 1} de ${pdfs.length} (tarda unos segundos): ${f.name}`);
-          try { lineas = await leerImagen(pdfjs, new Uint8Array(await f.arrayBuffer())); imagen = true; fotos++; } catch (e) { console.warn('No se pudo leer la imagen', e); }
-        }
-        // Si una orden cae entre las cotizaciones, se guarda donde corresponde
-        const real = esOrden(lineas, f.name) ? 'oc' : lineas.some(l => /cotizaci[oó]n/i.test(l.join(' '))) ? 'cot' : tipo;
-        if (real !== tipo) otro++;
-        const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name, imagen), lista = real === 'cot' ? D.cotizaciones : D.ordenes;
-        x.hospital = D.alias[claveHospital(x.hospital)] || x.hospital;
-        const nuevo = { ...x, id: previo?.id || crypto.randomUUID(), huella, alta: Date.now() + i };
-        if (previo) { if (previo.cotId) nuevo.cotId = previo.cotId; for (const l of [D.cotizaciones, D.ordenes]) if (l.includes(previo)) l.splice(l.indexOf(previo), 1); }
-        lista.push(nuevo); bien++;
-      } catch { mal.push(f.name); }
+      const p = `Leyendo ${i + 1} de ${pdfs.length}: ${f.name}.`, huella = f.name + '|' + f.size; decir(p);
+      if (todo().some(x => x.huella === huella)) { rep++; continue; }
+      try { anotar(await leer(f, tipo, p), null, { huella }); bien++; } catch { mal.push(f.name); }
     }
-  } finally { ocupado = false; cerrarLector(); }
+  } finally { ocupado = false; }
   await cambio();
-  decir(`${bien} agregados.` + (fotos ? ` ${fotos} se leyeron de una imagen: compruébalos.` : '') + (otro ? ` ${otro} se guardaron en ${tipo === 'cot' ? 'Órdenes de compra' : 'Cotizaciones'}.` : '') + (rep ? ` ${rep} ya estaban cargados.` : '') + (files.length > pdfs.length ? ` ${files.length - pdfs.length} no eran PDF.` : '') + (mal.length ? ` No se pudieron leer: ${mal.join(', ')}.` : ''));
+  decir(`${bien} agregados.` + (rep ? ` ${rep} ya estaban cargados.` : '') + (mal.length ? ` No se pudieron leer: ${mal.join(', ')}.` : ''));
+}
+
+// --- Carpeta vigilada ---
+const puedeCarpeta = 'showDirectoryPicker' in window, fallidos = new Map();
+async function listar(dir, base = '') {
+  const l = [];
+  for await (const h of dir.values()) {
+    if (h.kind === 'directory') l.push(...await listar(h, base + h.name + '/'));
+    else if (/\.pdf$/i.test(h.name)) l.push({ ruta: base + h.name, h });
+  }
+  return l;
+}
+async function revisar() {
+  if (!carpeta || !permiso || ocupado || $('#dialogo').open) return;
+  // Con varias pestañas abiertas, solo una revisa a la vez
+  await navigator.locks.request('revisar-carpeta', { ifAvailable: true }, async turno => { if (turno) await revisarCarpeta(); });
+}
+async function revisarCarpeta() {
+  ocupado = true; let nuevos = 0, cambiados = 0, movio = false;
+  try {
+    await traer();
+    const lista = await listar(carpeta), rutas = new Set(lista.map(a => a.ruta)), porRuta = new Map(todo().filter(x => x.ruta).map(x => [x.ruta, x])), leerlos = [];
+    for (let i = 0; i < lista.length; i += 50) await Promise.all(lista.slice(i, i + 50).map(async a => { a.f = await a.h.getFile().catch(() => null); }));
+    for (const { ruta, f } of lista) {
+      if (!f) continue;
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false };
+      let x = porRuta.get(ruta);
+      // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
+      if (!x) {
+        x = todo().find(x => !x.ruta && x.huella === datos.huella) || todo().find(x => x.ruta && !rutas.has(x.ruta) && x.peso === f.size && x.fechaArchivo === f.lastModified);
+        if (x) { Object.assign(x, datos, { archivo: f.name }); movio = true; }
+      }
+      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
+      const marca = f.size + '|' + f.lastModified, fallo = fallidos.get(ruta);
+      if (fallo?.marca === marca && fallo.n >= 3) continue;
+      leerlos.push({ f, x, datos, marca });
+    }
+    for (const x of todo()) if (x.ruta && !rutas.has(x.ruta) && !x.fuera) { x.fuera = true; movio = true; }
+    for (const [i, { f, x, datos, marca }] of leerlos.entries()) {
+      const p = `Leyendo ${i + 1} de ${leerlos.length}: ${f.name}.`; decir(p);
+      try { anotar(await leer(f, null, p), x, datos); x ? cambiados++ : nuevos++; fallidos.delete(datos.ruta); }
+      catch { const a = fallidos.get(datos.ruta); fallidos.set(datos.ruta, { marca, n: a?.marca === marca ? a.n + 1 : 1 }); }
+      if (i % 10 === 9) await cambio();
+    }
+    ultima = new Date();
+    if (nuevos || cambiados || movio) await cambio();
+    const malos = [...fallidos.keys()].filter(r => rutas.has(r));
+    if (leerlos.length) decir([nuevos && `${nuevos} ${nuevos > 1 ? 'archivos nuevos' : 'archivo nuevo'}.`, cambiados && `${cambiados} ${cambiados > 1 ? 'actualizados' : 'actualizado'}.`, malos.length && `No se pudieron leer: ${malos.join(', ')}.`].filter(Boolean).join(' '));
+  } catch (e) {
+    console.warn(e);
+    if (e.name === 'NotAllowedError') permiso = false; else decir('No se pudo leer la carpeta. Comprueba que siga en el mismo lugar.');
+    pintar();
+  } finally { ocupado = false; }
+  const t = $('#revision'); if (t) t.textContent = textoRevision();
+}
+async function usarCarpeta(h) {
+  carpeta = h; permiso = true; ultima = null; fallidos.clear();
+  await bd('readwrite', s => s.put(h, 'carpeta')); pintar(); await revisar();
 }
 
 // --- Edición ---
@@ -186,18 +264,20 @@ function editar(x, tipo) {
   const nuevo = !x; x = x || { id: crypto.randomUUID(), archivo: 'Agregado a mano', numero: '', anio: '', fecha: '', hospital: '', total: 0, items: [], avisos: [], alta: Date.now(), version: 0 };
   const d = $('#dialogo');
   d.innerHTML = `<form method="dialog"><h2>${nuevo ? 'Agregar' : 'Editar'} ${tipo === 'cot' ? 'cotización' : 'orden de compra'}</h2>
-    <label>Número<input name="numero" value="${esc(x.numero)}"></label><label>Fecha<input name="fecha" type="date" required value="${esc(x.fecha)}"></label>
+    <label>Tipo<select name="tipo"><option value="cot"${tipo === 'cot' ? ' selected' : ''}>Cotización</option><option value="oc"${tipo === 'oc' ? ' selected' : ''}>Orden de compra</option></select></label><label>Número<input name="numero" value="${esc(x.numero)}"></label><label>Fecha<input name="fecha" type="date" required value="${esc(x.fecha)}"></label>
     <label>Hospital<input name="hospital" list="hospitales" required value="${esc(x.hospital)}"></label><label>Total S/ con IGV<input name="total" type="number" step="0.01" min="0.01" required value="${x.total || ''}"></label>
-    <div class="acciones"><button class="p" value="ok">Guardar</button><button value="no" formnovalidate>Cancelar</button>${nuevo ? '' : '<button class="peligro" value="borrar" formnovalidate>Eliminar</button>'}</div></form>`;
+    <div class="acciones"><button class="p" value="ok">Guardar</button><button value="no" formnovalidate>Cancelar</button>${nuevo ? '' : `<button class="peligro" value="borrar" formnovalidate>${x.ruta ? 'No contar este archivo' : 'Eliminar'}</button>`}</div></form>`;
   d.returnValue = '';
   d.onclose = async () => {
-    const lista = tipo === 'cot' ? D.cotizaciones : D.ordenes;
-    if (d.returnValue === 'borrar' && confirm('¿Eliminar este registro? No se puede deshacer.')) lista.splice(lista.indexOf(x), 1);
+    const lista = tipo === 'cot' ? D.cotizaciones : D.ordenes, quitar = () => { const i = lista.indexOf(x); if (i >= 0) lista.splice(i, 1); };
+    if (d.returnValue === 'borrar' && x.ruta) x.ignorado = true;
+    else if (d.returnValue === 'borrar' && confirm('¿Eliminar este registro? No se puede deshacer.')) quitar();
     else if (d.returnValue === 'ok') {
       const f = new FormData(d.querySelector('form'));
       Object.assign(x, { numero: f.get('numero').trim(), fecha: f.get('fecha'), hospital: f.get('hospital').trim(), total: Number(f.get('total')), avisos: [] });
       x.anio = x.anio || x.fecha.slice(0, 4);
-      if (nuevo) lista.push(x);
+      if (f.get('tipo') !== tipo) quitar();
+      if (nuevo || f.get('tipo') !== tipo) (f.get('tipo') === 'cot' ? D.cotizaciones : D.ordenes).push(x);
     } else return;
     await cambio();
   };
@@ -232,25 +312,20 @@ function excel() {
   for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); b[i * 2] = c & 255; b[i * 2 + 1] = c >> 8; }
   bajar([b], `cotizaciones-${mes}.csv`, 'text/csv');
 }
-async function recuperar(f) {
-  try {
-    const r = JSON.parse(await f.text()), valido = x => x && typeof x.id === 'string' && /^[\w-]+$/.test(x.id) && typeof x.fecha === 'string' && typeof x.numero === 'string' && typeof x.hospital === 'string' && Number.isFinite(x.total) && Array.isArray(x.items) && Array.isArray(x.avisos);
-    if (![r.cotizaciones, r.ordenes].every(l => Array.isArray(l) && l.every(valido))) throw 0;
-    if (todosN() && !confirm('Esto reemplaza los datos actuales por los del respaldo. ¿Continuar?')) return;
-    D = { ...vacio(), ...r }; await cambio(); decir('Respaldo recuperado.');
-  } catch { decir('Ese archivo no es un respaldo válido de esta página.'); }
-}
-const todosN = () => D.cotizaciones.length + D.ordenes.length;
-
 const acciones = {
   nuevaCot: () => editar(null, 'cot'), nuevaOC: () => editar(null, 'oc'), excel, imprimir: () => print(),
-  bajar: async () => { D.respaldo = new Date().toLocaleString('es-PE'); bajar([JSON.stringify(D)], `respaldo-cotizaciones-${new Date().toISOString().slice(0, 10)}.json`, 'application/json'); await cambio(); },
-  subir: () => $('#archivoRespaldo').click(),
-  borrarTodo: async () => { if (confirm('¿Borrar todas las cotizaciones y órdenes de este navegador? No se puede deshacer.')) { D = vacio(); await cambio(); decir('Datos borrados.'); } },
+  conectar: async () => {
+    if (ocupado) return decir('Espera a que termine la lectura actual.');
+    let h; try { h = await showDirectoryPicker({ id: 'cotizaciones', mode: 'read' }); } catch (e) { if (e.name !== 'AbortError') decir('Chrome no permitió abrir esa carpeta. Elige la carpeta donde están los PDF.'); return; }
+    await usarCarpeta(h);
+  },
+  permitir: async () => { if (await carpeta.requestPermission({ mode: 'read' }) === 'granted') { permiso = true; pintar(); await revisar(); } },
+  revisar: () => { fallidos.clear(); revisar(); },
+  contar: async () => { for (const x of todo()) x.ignorado = false; await cambio(); },
   renombrar: async () => {
     const viejo = hosp, n = prompt('Nombre correcto. Si ya existe, ambos hospitales se unen:', $('#hospital').selectedOptions[0].text);
     if (!n || !n.trim()) return;
-    for (const x of [...D.cotizaciones, ...D.ordenes]) if (claveHospital(x.hospital) === viejo) x.hospital = n.trim();
+    for (const x of todo()) if (claveHospital(x.hospital) === viejo) x.hospital = n.trim();
     for (const a in D.alias) if (claveHospital(D.alias[a]) === viejo) D.alias[a] = n.trim();
     if (viejo) D.alias[viejo] = n.trim();
     hosp = claveHospital(n); await cambio();
@@ -273,7 +348,7 @@ document.addEventListener('click', async e => {
 });
 $('#mes').onchange = e => { mes = e.target.value; pintar(); };
 $('#hospital').onchange = e => { hosp = e.target.value; pintar(); };
-for (const [id, f] of [['#archivosCot', l => cargar(l, 'cot')], ['#archivosOC', l => cargar(l, 'oc')], ['#archivoRespaldo', l => recuperar(l[0])]])
+for (const [id, f] of [['#archivosCot', l => cargar(l, 'cot')], ['#archivosOC', l => cargar(l, 'oc')]])
   $(id).onchange = async e => { const l = [...e.target.files]; e.target.value = ''; if (l.length) await f(l); };
 for (const ev of ['dragover', 'dragleave', 'drop']) document.addEventListener(ev, e => {
   e.preventDefault(); const z = e.target.closest?.('.soltar');
@@ -281,6 +356,12 @@ for (const ev of ['dragover', 'dragleave', 'drop']) document.addEventListener(ev
   if (ev === 'drop' && z) cargar(e.dataTransfer.files, z.dataset.zona);
 });
 
-try { D = { ...vacio(), ...(await bd('readonly', s => s.get('todo'))) }; } catch { decir('Este navegador no permite guardar datos. Evita el modo incógnito.'); }
+try {
+  await traer();
+  if (puedeCarpeta) carpeta = await bd('readonly', s => s.get('carpeta')) || null;
+  permiso = !!carpeta && await carpeta.queryPermission({ mode: 'read' }) === 'granted';
+} catch { decir('Este navegador no permite guardar datos. Evita el modo incógnito.'); }
 navigator.storage?.persist?.();
 pintar();
+(async function vigilar() { await revisar(); setTimeout(vigilar, 15000); })();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) revisar(); });

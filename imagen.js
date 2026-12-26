@@ -1,13 +1,8 @@
 // Lee PDF escaneados (fotos de hojas) dentro del navegador. Nada sale de la computadora.
-let motor = null;
 const ruta = r => new URL('./ocr/' + r, import.meta.url).href;
 async function iniciar() {
   const T = (await import('./ocr/tesseract.esm.min.js')).default;
   return T.createWorker('spa', 1, { workerPath: ruta('worker.min.js'), corePath: ruta('').replace(/\/$/, ''), langPath: ruta('').replace(/\/$/, ''), workerBlobURL: false, gzip: true });
-}
-export async function cerrarLector() {
-  const m = motor; motor = null;
-  if (m) { try { (await m).terminate(); } catch { /* no llegó a iniciar */ } }
 }
 const limpiar = s => s.replace(/[|\[\]{}()¡—_¦]+/g, ' ').trim();
 
@@ -48,8 +43,8 @@ async function fechaEnCasillas(w, pagina, palabras, escala, ancho, alto) {
 }
 
 export async function leerImagen(pdfjs, data) {
-  motor ||= iniciar();
-  let w; try { w = await motor; } catch (e) { motor = null; throw e; }
+  // Un lector nuevo por archivo: si se reutiliza, lo leído antes altera el resultado
+  const w = await iniciar();
   const tarea = pdfjs.getDocument({ data, isEvalSupported: false, verbosity: 0 });
   try {
     const doc = await tarea.promise, salida = [];
@@ -66,5 +61,5 @@ export async function leerImagen(pdfjs, data) {
       salida.push(...filas); c.width = c.height = 0;
     }
     return salida;
-  } finally { tarea.destroy(); }
+  } finally { tarea.destroy(); w.terminate(); }
 }

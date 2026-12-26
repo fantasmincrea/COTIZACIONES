@@ -44,6 +44,11 @@ function buscarFecha(lineas) {
     const m = l.join(' ').match(/(?:^|\s)(\d{1,2})\s+(\d{1,2})\s+(20\d{2})\s*$/), f = m && fechaISO(m[1], m[2], m[3]);
     if (f) return f;
   }
+  // Escaneadas: a veces las casillas quedan en la fila de la unidad ejecutora
+  for (const l of lineas.filter(l => /unidad ejecutora/i.test(l.join(' ')))) {
+    const m = l.join(' ').match(/\s(\d{1,2})\s+(\d{1,2})\s+(20\d{2})\s*$/), f = m && fechaISO(m[1], m[2], m[3]);
+    if (f) return f;
+  }
   if (dma >= 0 || lineas.some(l => /orden de compra.*gu[ií]a/i.test(l.join(' ')))) return '';
   // "Lima, 27 de Marzo de 2,024": la última del documento es la de la firma
   let hallada = '';
