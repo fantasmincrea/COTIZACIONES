@@ -1,10 +1,10 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=11';
-import { buscarFecha } from './fechas.js?v=11';
-import { prepararVisor, verPDF } from './visor.js?v=11';
-import { crearExcel, celda, columna, dia } from './excel.js?v=11';
-import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=11';
-import { leerImagen } from './imagen.js?v=11';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=12';
+import { buscarFecha } from './fechas.js?v=12';
+import { prepararVisor, verPDF } from './visor.js?v=12';
+import { crearExcel, celda, columna, dia } from './excel.js?v=12';
+import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=12';
+import { leerImagen } from './imagen.js?v=12';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);

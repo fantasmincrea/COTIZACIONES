@@ -139,3 +139,11 @@ th>button::after{content:"";display:inline-block;width:0;margin-left:0}th[aria-s
 @media(max-width:860px){.doble{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:640px){.barras{gap:1px;height:170px}.barras>button{font-size:.72rem;padding-inline:0}dl div+div{padding-left:14px}dl{gap:8px 14px}dt{font-size:.85rem}.barras:has(>:nth-child(12)) .valor{visibility:hidden}.tope{padding-bottom:14px}}
 @media print{.grafico{display:none}.titular p,dt{color:#333}}
+
+/* Menú, botones y filtros siempre visibles al bajar */
+.fija{position:sticky;top:0;z-index:20;background:var(--campo);color:#fff;border-bottom:1px solid #ffffff1f}.fija .tope{border:0;padding-block:14px}
+.sin .fija{border:0}.sin header{min-height:calc(100vh - 80px)}html{scroll-padding-top:150px}.tabla{max-height:max(320px,calc(100vh - 175px))}
+/* En celular el botón de Excel sube con la página y quedan fijos solo el menú y los filtros */
+@media(max-width:640px){.fija{top:-50px}.fija .tope{padding-block:10px;gap:10px}.mandos{order:-1;flex-wrap:nowrap;height:36px}.mandos small{order:0;width:auto;margin:0 auto 0 0}.sin .fija{top:0}.fija .barra{display:grid;grid-template-columns:1fr 1.15fr 1.5fr;gap:8px}.fija .barra[hidden]{display:none}.barra label{font-size:.8rem;min-width:0}.barra select{padding:7px 6px}html{scroll-padding-top:140px}.tabla{max-height:none}}
+@media(max-height:480px){.fija{position:static}}
+@media print{.fija{display:none}}
