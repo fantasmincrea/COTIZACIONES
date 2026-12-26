@@ -1,7 +1,7 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=5';
-import { prepararVisor, verPDF } from './visor.js?v=5';
-import { leerImagen } from './imagen.js?v=5';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=6';
+import { prepararVisor, verPDF } from './visor.js?v=6';
+import { leerImagen } from './imagen.js?v=6';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -34,7 +34,11 @@ async function bd(modo, f) {
 }
 // Si la página está abierta en dos pestañas, ambas muestran lo último guardado
 const aviso = new BroadcastChannel('cotizaciones');
-const traer = async () => { D = { ...vacio(), ...(await bd('readonly', s => s.get('todo'))) }; };
+const traer = async () => {
+  D = { ...vacio(), ...(await bd('readonly', s => s.get('todo'))) };
+  // Vale la fecha escrita en el documento: se quita la advertencia de versiones anteriores
+  for (const c of D.cotizaciones) c.avisos = c.avisos.filter(a => !a.startsWith('La fecha interna es de'));
+};
 aviso.onmessage = async () => { if (!ocupado && !$('#dialogo').open) { await traer(); pintar(); } };
 async function guardar() {
   try { await bd('readwrite', s => s.put(D, 'todo')); aviso.postMessage(1); }

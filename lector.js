@@ -134,8 +134,6 @@ export function leerCotizacion(lineas, archivo, imagen) {
   } else if (Math.abs(total - suma) > 0.05) avisos.push('Los productos leídos no suman el total');
   if (!fecha) avisos.push('No se encontró la fecha');
   if (!numeroCot) avisos.push('No se encontró el número');
-  if (fecha && n && +n[1] >= 1 && +n[1] <= 12 && +n[1] !== +fecha.slice(5, 7))
-    avisos.push(`La fecha interna es de ${MESES[+fecha.slice(5, 7) - 1]}, pero el número ${numeroCot} parece de ${MESES[+n[1] - 1]}`);
   const hospital = hospitalDeArchivo(archivo) || hospitalDeTexto(lineas);
   if (!hospital) avisos.push('No se encontró el hospital');
   if (imagen) avisos.push('Leída de una imagen: comprueba los datos');
