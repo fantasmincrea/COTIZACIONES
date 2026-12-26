@@ -1,5 +1,5 @@
 // Convierte el texto de un PDF en los datos de una cotización u orden de compra.
-const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+import { buscarFecha } from './fechas.js?v=7';
 export const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
   .replace(/\b(DE|DEL|LA|EL|NACIONAL|MINSA)\b/g, ' ').replace(/\s+/g, ' ').trim();
@@ -30,46 +30,6 @@ function numero(s) {
   return /^(\d{1,3}(,\d{3})+|\d+)(\.\d*)?$/.test(t) ? Number(t.replace(/,/g, '')) : null;
 }
 const esMonto = s => /\d\.\d{2}$/.test(s.trim());
-
-function fechaISO(d, m, a) {
-  d = +d; m = +m; a = +a; if (a < 100) a += 2000;
-  const f = new Date(Date.UTC(a, m - 1, d));
-  if (a < 2000 || a > 2100 || f.getUTCMonth() !== m - 1 || f.getUTCDate() !== d) return '';
-  return f.toISOString().slice(0, 10);
-}
-function buscarFecha(lineas) {
-  // Órdenes SIGA: casillas "Dia Mes Año" con "23 09 2026" debajo
-  const dma = lineas.findIndex(l => /dia\s+mes\s+ano/i.test(sinTildes(l.join(' '))));
-  if (dma >= 0) for (const l of lineas.slice(dma, dma + 4)) {
-    const m = l.join(' ').match(/(?:^|\s)(\d{1,2})\s+(\d{1,2})\s+(20\d{2})\s*$/), f = m && fechaISO(m[1], m[2], m[3]);
-    if (f) return f;
-  }
-  // Escaneadas: a veces las casillas quedan en la fila de la unidad ejecutora
-  for (const l of lineas.filter(l => /unidad ejecutora/i.test(l.join(' ')))) {
-    const m = l.join(' ').match(/\s(\d{1,2})\s+(\d{1,2})\s+(20\d{2})\s*$/), f = m && fechaISO(m[1], m[2], m[3]);
-    if (f) return f;
-  }
-  if (dma >= 0 || lineas.some(l => /orden de compra.*gu[ií]a/i.test(l.join(' ')))) return '';
-  // "Lima, 27 de Marzo de 2,024": la última del documento es la de la firma
-  let hallada = '';
-  for (const l of lineas) {
-    const m = sinTildes(l.join(' ')).toLowerCase().match(/(\d{1,2})\s*(?:de\s+)?([a-z]+)\s*(?:de|del)?\s*,?\s*(2\s*[,.]?\s*0\s*\d\s*\d)\b/);
-    if (!m) continue;
-    const mes = MESES.indexOf(m[2].replace('setiembre', 'septiembre'));
-    if (mes >= 0) hallada = fechaISO(m[1], mes + 1, m[3].replace(/\D/g, '')) || hallada;
-  }
-  if (hallada) return hallada;
-  const num = /(\d{1,2})\s*[\/.\-]\s*(\d{1,2})\s*[\/.\-]\s*(\d{4}|\d{2})\b/;
-  for (const l of lineas) {
-    const m = l.join(' ').match(new RegExp('FECHA.*?' + num.source, 'i'));
-    if (m) { const f = fechaISO(m[1], m[2], m[3]); if (f) return f; }
-  }
-  for (const l of lineas) {
-    const m = l.join(' ').match(num);
-    if (m) { const f = fechaISO(m[1], m[2], m[3]); if (f) return f; }
-  }
-  return '';
-}
 
 function buscarProductos(lineas) {
   const items = [];
@@ -121,7 +81,7 @@ export function leerCotizacion(lineas, archivo, imagen) {
   const texto = lineas.map(l => l.join(' ')).join('\n'), avisos = [];
   const m = texto.match(/(?:U\.?\s*M\.?|COTIZACI[OÓ]N)\s*Nro\.?\s*:?\s*(\d{1,2})\s*[-,.]\s*(\d{1,4})\s*-\s*(\d{4})/i);
   const f = archivo.match(/\(\s*(\d{1,2})\s*[,.\-]\s*(\d{1,4})\s*\)/);
-  const n = m || f, fecha = buscarFecha(lineas);
+  const n = m || f, { fecha, aviso, segura } = buscarFecha(lineas, archivo);
   const numeroCot = n ? n[1].padStart(2, '0') + ',' + n[2].padStart(3, '0') : '';
   const anio = m ? m[3] : fecha.slice(0, 4);
   const items = buscarProductos(lineas), suma = redondo(items.reduce((s, i) => s + i.total, 0));
@@ -132,13 +92,13 @@ export function leerCotizacion(lineas, archivo, imagen) {
     if (!items.length) avisos.push(lineas.length < 4 ? 'El PDF parece escaneado: escribe los datos a mano' : 'No se encontró el total');
     else if (!items.every((it, i) => it.n === i + 1)) avisos.push('Total calculado sumando productos: puede faltar alguno');
   } else if (Math.abs(total - suma) > 0.05) avisos.push('Los productos leídos no suman el total');
-  if (!fecha) avisos.push('No se encontró la fecha');
+  if (aviso) avisos.push(aviso);
   if (!numeroCot) avisos.push('No se encontró el número');
   const hospital = hospitalDeArchivo(archivo) || hospitalDeTexto(lineas);
   if (!hospital) avisos.push('No se encontró el hospital');
   if (imagen) avisos.push('Leída de una imagen: comprueba los datos');
   const v = archivo.match(/MOD\s*R?\s*(\d*)/i);
-  return { archivo, numero: numeroCot, anio, fecha, hospital, total, items, avisos, version: v ? 1 + (+v[1] || 0) : 0 };
+  return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, total, items, avisos, version: v ? 1 + (+v[1] || 0) : 0 };
 }
 
 export function leerOrden(lineas, archivo, imagen) {
@@ -155,17 +115,17 @@ export function leerOrden(lineas, archivo, imagen) {
     const montos = lineas.flat().filter(esMonto).map(numero).filter(Boolean);
     escrito = montos.filter(v => montos.filter(x => x === v).length >= 3).sort((a, b) => b - a)[0] ?? null;
   }
-  const total = escrito === null ? suma : escrito, fecha = buscarFecha(lineas);
+  const total = escrito === null ? suma : escrito, { fecha, aviso, segura } = buscarFecha(lineas, archivo);
   const hospital = red ? nombrePropio(red[0]) : ue ? nombrePropio(ue[1].replace(/(\s+\d{1,2}){0,2}\s+20\d{2}\s*$/, '').trim()) : hospitalDeTexto(lineas) || hospitalDeArchivo(archivo);
   if (lineas.length < 4) avisos.push('El PDF está escaneado: escribe los datos a mano');
   else {
     if (imagen) avisos.push('Leída de una imagen: comprueba número, fecha, hospital y total');
     if (!total) avisos.push('No se encontró el total');
     else if ((escrito === null || Math.abs(suma - total) > 0.05) && lineas.flat().filter(s => numero(s) === total).length < 3) avisos.push('Comprueba el total: los productos leídos no lo confirman');
-    if (!fecha) avisos.push('No se encontró la fecha');
+    if (aviso) avisos.push(aviso);
     if (!hospital) avisos.push('No se encontró el hospital');
   }
-  return { archivo, numero: m ? m[1].replace(/^0+(?=\d)/, '') : '', fecha, hospital, total, items, avisos };
+  return { archivo, fechaSegura: segura, numero: m ? m[1].replace(/^0+(?=\d)/, '') : '', fecha, hospital, total, items, avisos };
 }
 
 // Propone la cotización que más se parece a una orden; la persona siempre confirma.
