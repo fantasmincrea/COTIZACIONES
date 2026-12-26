@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex,nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self'; img-src 'self' data:; font-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Cotizaciones y órdenes de compra</title>
-<link rel="stylesheet" href="estilo.css?v=4">
+<link rel="stylesheet" href="estilo.css?v=5">
 </head>
 <body>
 <header>
@@ -30,6 +30,14 @@
 <input type="file" id="archivosOC" accept="application/pdf,.pdf" multiple hidden>
 <datalist id="hospitales"></datalist>
 <dialog id="dialogo"></dialog>
-<script type="module" src="app.js?v=4"></script>
+<dialog id="visor" aria-labelledby="tituloVisor">
+  <div class="cabeza">
+    <div><strong id="tituloVisor"></strong><span class="mini" id="detalleVisor"></span></div>
+    <button id="menos" aria-label="Alejar">−</button><span id="zoom">100%</span><button id="mas" aria-label="Acercar">+</button>
+    <button class="p" id="cerrarVisor">Cerrar</button>
+  </div>
+  <div id="hojas" tabindex="0"></div>
+</dialog>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>

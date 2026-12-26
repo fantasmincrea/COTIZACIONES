@@ -1,6 +1,7 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=4';
-import { leerImagen } from './imagen.js?v=4';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=5';
+import { prepararVisor, verPDF } from './visor.js?v=5';
+import { leerImagen } from './imagen.js?v=5';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -106,13 +107,14 @@ function verResumen(k) {
   return h + '<h2>Exportar</h2><div class="acciones"><button data-a="excel">Descargar para Excel</button><button data-a="imprimir">Imprimir o guardar en PDF</button></div>';
 }
 
+const botonVer = x => x.ruta && carpeta && permiso ? `<button class="t" data-ver="${x.id}">Ver</button>` : '';
 function verCotizaciones(k) {
   const l = cots().filter(c => enHosp(c) && enMes(c)).sort((a, b) => (b.avisos.length > 0) - (a.avisos.length > 0) || b.fecha.localeCompare(a.fecha) || b.numero.localeCompare(a.numero));
   return `<div class="acciones"><button data-a="nuevaCot">Agregar a mano</button>${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}</div><h2>${l.length} cotizaciones</h2>` +
     (l.length ? `<div class="tabla"><table><thead><tr><th>Número</th><th>Fecha</th><th>Hospital</th><th class="n">Total</th><th class="n">Ganado</th><th></th></tr></thead><tbody>${l.map(c => {
       const v = k.esVigente(c);
       return `<tr class="${v ? '' : 'vieja'}"><td>${esc(c.numero || 'Sin número')}</td><td>${fechaCorta(c.fecha)}</td><td>${esc(c.hospital || 'Sin hospital')}<span class="mini">${esc(c.archivo)}</span>${c.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}${v ? '' : '<span class="mini">Versión anterior: no se suma</span>'}</td><td class="n">${S(c.total)}</td><td class="n">${v && k.ganado.has(c.id) ? S(montoOC(k, c)) : '–'}</td>
-      <td>${c.avisos.length ? `<button class="t" data-ok="${c.id}">Está bien</button>` : ''}${v ? '' : `<button class="t" data-usar="${c.id}">Usar esta</button>`}<button class="t" data-editar="${c.id}">Editar</button></td></tr>`;
+      <td>${c.avisos.length ? `<button class="t" data-ok="${c.id}">Está bien</button>` : ''}${v ? '' : `<button class="t" data-usar="${c.id}">Usar esta</button>`}<button class="t" data-editar="${c.id}">Editar</button>${botonVer(c)}</td></tr>`;
     }).join('')}</tbody></table></div>` : '<p>No hay cotizaciones en este periodo.</p>');
 }
 
@@ -127,7 +129,7 @@ function verOrdenes(k) {
         const s = sugerir(o, k.vigentes)[0];
         rel = (s && s.p >= 5 ? `Sugerida: ${esc(s.c.numero)} · ${esc(s.c.hospital)}<span class="mini">${S(s.c.total)} · ${esc(s.por.join(', '))}</span><button class="t" data-rel="${o.id}" data-cot="${s.c.id}">Confirmar</button>` : '<span class="mini av">⚠ Sin relacionar</span>') + `<button class="t" data-buscar="${o.id}">Elegir otra</button>`;
       }
-      return `<tr><td>${esc(o.numero || 'Sin número')}</td><td>${fechaCorta(o.fecha)}</td><td>${esc(o.hospital || 'Sin hospital')}<span class="mini">${esc(o.archivo)}</span>${o.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}</td><td class="n">${S(o.total)}</td><td>${rel}</td><td>${o.avisos.length ? `<button class="t" data-ok="${o.id}">Está bien</button>` : ''}<button class="t" data-editar="${o.id}">Editar</button></td></tr>`;
+      return `<tr><td>${esc(o.numero || 'Sin número')}</td><td>${fechaCorta(o.fecha)}</td><td>${esc(o.hospital || 'Sin hospital')}<span class="mini">${esc(o.archivo)}</span>${o.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}</td><td class="n">${S(o.total)}</td><td>${rel}</td><td>${o.avisos.length ? `<button class="t" data-ok="${o.id}">Está bien</button>` : ''}<button class="t" data-editar="${o.id}">Editar</button>${botonVer(o)}</td></tr>`;
     }).join('')}</tbody></table></div>` : '<p>No hay órdenes en este periodo.</p>');
 }
 
@@ -210,6 +212,11 @@ async function listar(dir, base = '') {
     else if (/\.pdf$/i.test(h.name)) l.push({ ruta: base + h.name, h });
   }
   return l;
+}
+async function archivoDe(x) {
+  const partes = x.ruta.split('/'), nombre = partes.pop(); let dir = carpeta;
+  for (const p of partes) dir = await dir.getDirectoryHandle(p);
+  return (await dir.getFileHandle(nombre)).getFile();
 }
 async function revisar() {
   if (!carpeta || !permiso || ocupado || $('#dialogo').open) return;
@@ -339,6 +346,7 @@ document.addEventListener('click', async e => {
   else if (t.a) acciones[t.a]();
   else if ('hosp' in t) { hosp = t.hosp; vista = 'cotizaciones'; pintar(); scrollTo(0, 0); }
   else if ('mes' in t) { mes = t.mes; pintar(); scrollTo(0, 0); }
+  else if (t.ver) { const x = cot(t.ver) || orden(t.ver); verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => archivoDe(x)); }
   else if (t.editar) editar(cot(t.editar) || orden(t.editar), cot(t.editar) ? 'cot' : 'oc');
   else if (t.ok) { (cot(t.ok) || orden(t.ok)).avisos = []; await cambio(); }
   else if (t.usar) { cot(t.usar).preferida = Date.now(); await cambio(); }
@@ -362,6 +370,7 @@ try {
   permiso = !!carpeta && await carpeta.queryPermission({ mode: 'read' }) === 'granted';
 } catch { decir('Este navegador no permite guardar datos. Evita el modo incógnito.'); }
 navigator.storage?.persist?.();
+prepararVisor(pdfjs);
 pintar();
 (async function vigilar() { await revisar(); setTimeout(vigilar, 15000); })();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) revisar(); });
