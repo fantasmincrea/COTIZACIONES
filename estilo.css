@@ -1,6 +1,10 @@
 :root{color-scheme:dark;--campo:linear-gradient(135deg,#060914 0%,#172554 48%,#311042 100%);--fondo:#070b14;--sup:rgba(17,24,39,.72);--tinta:#f1f5f9;--suave:#94a3b8;--linea:rgba(255,255,255,.11);--marca:#3b82f6;--marca2:#60a5fa;--cot:#38bdf8;--gan:#10b981;--aviso:rgba(245,158,11,.15);--avisot:#fcd34d;--mal:#f87171;--titulo:Bahnschrift,"DIN Alternate","Segoe UI",system-ui,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:radial-gradient(circle at 88% 12%,rgba(59,130,246,.18),transparent 440px),radial-gradient(circle at 12% 88%,rgba(16,185,129,.14),transparent 440px),var(--fondo);background-attachment:fixed;color:var(--tinta);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+body{margin:0;min-height:100vh;background:radial-gradient(circle at 88% 12%,rgba(59,130,246,.18),transparent 440px),radial-gradient(circle at 12% 88%,rgba(16,185,129,.14),transparent 440px),var(--fondo);background-attachment:fixed;color:var(--tinta);font:16px/1.5 "Segoe UI",system-ui,sans-serif;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:-20%;z-index:-1;pointer-events:none;background:radial-gradient(circle at 20% 25%,rgba(59,130,246,.16),transparent 42%),radial-gradient(circle at 80% 75%,rgba(16,185,129,.14),transparent 45%);animation:aurora 18s ease-in-out infinite}
+@keyframes aurora{0%,100%{transform:translate(0,0) scale(1)}50%{transform:translate(-2%,3%) scale(1.07)}}
+@keyframes entra{from{opacity:0;transform:translateY(14px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes destello{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
 header{background:radial-gradient(circle at 20% 0,rgba(56,189,248,.22),transparent 420px),radial-gradient(circle at 85% 20%,rgba(168,85,247,.2),transparent 400px),var(--campo);color:#fff;border-bottom:1px solid rgba(255,255,255,.12);box-shadow:0 16px 40px rgba(0,0,0,.4)}
 .tope,.titular,#conexion{max-width:1240px;margin:auto;padding-inline:20px}
 .tope{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding-top:18px}
@@ -28,7 +32,7 @@ main{max-width:1240px;margin:auto;padding:24px 20px 60px}
 button,select,input{font:inherit;color:inherit}
 button{cursor:pointer;background:rgba(30,41,59,.75);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:8px 14px;color:var(--tinta);transition:transform .14s,border-color .18s,box-shadow .18s}
 button:hover{border-color:var(--marca2);box-shadow:0 0 14px rgba(59,130,246,.22)}
-button.p{background:linear-gradient(135deg,#2563eb,#6366f1);border:0;color:#fff;box-shadow:0 6px 18px rgba(37,99,235,.32)}button.p:hover{filter:brightness(1.1)}
+button.p{background:linear-gradient(135deg,#2563eb,#6366f1,#2563eb);background-size:200% 200%;animation:destello 5s ease infinite;border:0;color:#fff;box-shadow:0 6px 18px rgba(37,99,235,.32)}button.p:hover{filter:brightness(1.12);transform:translateY(-1px)}button:active{transform:scale(.97)}
 button.t{border:0;background:none;color:var(--marca2);padding:3px 5px;text-decoration:underline;text-align:left}
 button.peligro{color:var(--mal)}
 :focus-visible{outline:3px solid #60a5fa;outline-offset:2px}
@@ -40,7 +44,7 @@ select option{background:#0f172a;color:#f1f5f9}
 .nota .t{color:inherit;font-weight:600}
 #estado{background:rgba(59,130,246,.16);color:#93c5fd;border-color:rgba(59,130,246,.3)}
 /* Tablas: encabezado y total fijos, y solo se desplazan las filas */
-.tabla{overflow:auto;max-height:74vh;background:var(--sup);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--linea);border-radius:20px;box-shadow:0 16px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08)}
+.tabla{overflow:auto;max-height:74vh;background:var(--sup);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--linea);border-radius:20px;box-shadow:0 16px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);animation:entra .35s ease}
 table{border-collapse:separate;border-spacing:0;width:100%;font-variant-numeric:tabular-nums}
 th,td{text-align:left;padding:13px 16px;border-bottom:1px solid rgba(255,255,255,.07);vertical-align:middle}
 th{position:sticky;top:0;z-index:2;background:rgba(15,23,42,.92);backdrop-filter:blur(12px);color:#cbd5e1;font-size:.9rem;font-weight:600;white-space:nowrap;padding-block:12px;border-bottom:1px solid rgba(255,255,255,.14)}
