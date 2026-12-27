@@ -1,10 +1,10 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital } from './lector.js?v=12';
-import { buscarFecha } from './fechas.js?v=12';
-import { prepararVisor, verPDF } from './visor.js?v=12';
-import { crearExcel, celda, columna, dia } from './excel.js?v=12';
-import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=12';
-import { leerImagen } from './imagen.js?v=12';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes } from './lector.js?v=13';
+import { buscarFecha } from './fechas.js?v=13';
+import { prepararVisor, verPDF } from './visor.js?v=13';
+import { crearExcel, celda, columna, dia } from './excel.js?v=13';
+import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=13';
+import { leerImagen } from './imagen.js?v=13';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -164,6 +164,7 @@ function verPortada(k) {
   const sel = k.vigentes.filter(c => enHosp(c) && enMes(c)), cot = suma(sel, c => c.total), gan = suma(sel, c => montoOC(k, c)), fav = sel.filter(c => k.ganado.has(c.id)).length;
   if (!cots().length) return `<div class="titular"><h1>Cuánto cotizaste y cuánto ganaste, hospital por hospital</h1>${carpeta && permiso ? '<p>Aún no hay cotizaciones en la carpeta.</p>' : ''}</div>`;
   if (vista !== 'resumen') {
+    if (vista === 'productos') return `<div class="titular"><h1>Precios por producto</h1><p>Historial de precios cotizados en ${esc(periodo())}${hosp === 'todos' ? '' : ' para este hospital'}</p></div>`;
     const l = (vista === 'ordenes' ? ords() : cots()).filter(x => enHosp(x) && enMes(x));
     return `<div class="titular"><h1>${vista === 'ordenes' ? plural(l.length, 'orden de compra', 'órdenes de compra') : plural(l.length, 'cotización', 'cotizaciones')}</h1><p>${S(vista === 'ordenes' ? suma(l, o => o.total) : cot)} en ${esc(periodo())}${vista === 'ordenes' ? '' : ', sin repetir versiones'}</p></div>`;
   }
@@ -217,6 +218,24 @@ function verOrdenes(k) {
     }).join('')}</tbody></table></div>` : `<p class="nada">No hay órdenes ${busca.trim() ? 'que coincidan con la búsqueda' : est === 'todas' ? 'en este periodo' : 'con este estado'}.</p>`);
 }
 
+function verProductos(k) {
+  if (lectura) return '<p class="nada">El buscador de precios por producto está disponible al abrir tu carpeta original en la PC.</p>';
+  const q = sinTildes(busca).toUpperCase().trim().split(/\s+/).filter(Boolean);
+  const filas = [];
+  for (const c of k.vigentes.filter(c => enHosp(c) && enMes(c))) {
+    const fav = k.ganado.has(c.id);
+    for (const it of c.items || []) {
+      const txt = sinTildes(`${it.desc} ${c.hospital} ${c.numero}`).toUpperCase();
+      if (q.length && !q.every(p => txt.includes(p))) continue;
+      filas.push({ c, it, fav });
+    }
+  }
+  filas.sort((a, b) => (b.c.fecha || '').localeCompare(a.c.fecha || '') || (b.it.precio || 0) - (a.it.precio || 0));
+  const tope = filas.slice(0, 200);
+  return `<div class="acciones filtros"><label>Buscar producto <input id="busca" type="search" placeholder="Nombre del producto, hospital o número" value="${esc(busca)}"></label><span class="mini">${filas.length} ${filas.length === 1 ? 'registro' : 'registros'}${filas.length > 200 ? ' (mostrando los 200 más recientes)' : ''}</span></div>` +
+    (tope.length ? `<div class="tabla lista"><table><thead><tr><th>Producto</th><th>Fecha</th><th>Hospital</th><th class="n">Precio unit.</th><th class="n">Cant.</th><th>Cotización</th><th></th></tr></thead><tbody>${tope.map(({ c, it, fav }) => `<tr><td><b>${esc(it.desc || 'Sin descripción')}</b></td><td>${fechaCorta(c.fecha)}</td><td>${esc(c.hospital || 'Sin hospital')}</td><td class="n"><b>${S(it.precio)}</b></td><td class="n">${it.cant}</td><td>${esc(c.numero || 'Sin número')} ${fav ? chip('Favorable', 'si') : ''}</td><td class="acc">${botonVer(c)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="nada">${busca.trim() ? 'Ningún producto coincide con esa búsqueda.' : 'No hay productos leídos en este periodo.'}</p>`);
+}
+
 const hora = f => f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
 function verCarpeta() {
   if (aviso0) return `<div class="soltar"><p><strong>${aviso0}</strong></p></div>`;
@@ -261,7 +280,7 @@ function pintar() {
   $('#revision').textContent = textoRevision();
   $('#elegir').hidden = !puedeCarpeta || lectura || !!aviso0; document.body.classList.toggle('lectura', lectura); $('#elegir').title = carpeta ? `Carpeta actual: ${carpeta.name}` : ''; $('#descargar').hidden = !todos.length;
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.vista === vista));
-  $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes }[vista](k) + (vista === 'resumen' ? '' : ignorados());
+  $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes, productos: verProductos }[vista](k) + (vista === 'resumen' ? '' : ignorados());
   document.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.dataset.w + '%'; });
   document.querySelectorAll('[data-h]').forEach(e => { e.style.height = e.dataset.h + '%'; });
   document.querySelectorAll('.tabla table').forEach(t => { const n = [...t.rows[0].cells].map(c => c.textContent); t.querySelectorAll('tbody td, tfoot td').forEach(c => { c.dataset.l = n[c.cellIndex]; }); });
