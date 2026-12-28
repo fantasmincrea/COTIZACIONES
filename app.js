@@ -1,11 +1,11 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=18';
-import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=3';
-import { buscarFecha } from './fechas.js?v=13';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=19';
+import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
+import { buscarFecha } from './fechas.js?v=14';
 import { prepararVisor, verPDF } from './visor.js?v=13';
 import { crearExcel, celda, columna, dia } from './excel.js?v=13';
 import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=13';
-import { leerImagen } from './imagen.js?v=13';
+import { leerImagen } from './imagen.js?v=14';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -54,10 +54,10 @@ async function guardar() {
 function decir(t) { const e = $('#estado'); e.textContent = t; e.hidden = !t; }
 function autoRelacionar() {
   if (lectura) return false;
-  const vig = calcular().vigentes;
+  const k = calcular(), vig = k.vigentes;
   let cambioAlgo = false;
   for (const o of ords()) {
-    if (o.cotId || o.desvinculada) continue;
+    if ((o.cotId && k.porId.has(o.cotId)) || o.desvinculada) continue;
     const s = sugerir(o, vig)[0];
     if (s && s.p >= 6) {
       o.cotId = s.c.id;
@@ -456,14 +456,14 @@ async function revisarCarpeta() {
       if (!f) continue;
       const pdfEsperado = esXlsx(f.name) ? '_pdfs/' + ruta.replace(/\.xlsx$/i, '.pdf') : '';
       const pdfRuta = pdfEsperado && pdfsOcultos.has(pdfEsperado) ? pdfEsperado : '';
-      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 14, ...(pdfRuta ? { pdfRuta } : {}) };
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 15, ...(pdfRuta ? { pdfRuta } : {}) };
       let x = porRuta.get(ruta);
       // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
       if (!x) {
         x = todo().find(x => !x.ruta && x.huella === datos.huella) || todo().find(x => x.ruta && !rutas.has(x.ruta) && x.peso === f.size && x.fechaArchivo === f.lastModified);
         if (x) { Object.assign(x, datos, { archivo: f.name }); movio = true; }
       }
-      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 14) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
+      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 15) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
       const marca = f.size + '|' + f.lastModified, fallo = fallidos.get(ruta);
       if (fallo?.marca === marca && fallo.n >= 3) continue;
       leerlos.push({ f, x, datos, marca });
@@ -523,14 +523,26 @@ function elegirCot(o) {
   const l = sugerir(o, calcular().vigentes), d = $('#dialogo');
   if (!l.length) return decir('Primero carga las cotizaciones.');
   d.innerHTML = `<form method="dialog"><h2>¿A qué cotización corresponde?</h2><p>Orden ${esc(o.numero)} · ${esc(o.hospital)} · ${S(o.total)}</p>
-    <label>Buscar por número, hospital o monto<input id="filtro"></label><label>Cotización<select name="cot" size="8"></select></label>
-    <div class="acciones"><button class="p" value="ok">Relacionar</button><button value="no">Cancelar</button></div></form>`;
+    <label>Buscar por número, hospital, producto o monto<input id="filtro" placeholder="Ej. Tacna, 2025-01, guantes, 1500"></label><label>Cotización<select name="cot" size="8"></select></label>
+    <div class="acciones"><button class="p" value="ok">Relacionar</button><button value="no" formnovalidate>Cancelar</button></div></form>`;
   const sel = d.querySelector('select'), llenar = () => {
-    const q = claveHospital($('#filtro').value);
-    sel.innerHTML = l.filter(s => claveHospital(`${s.c.numero} ${s.c.hospital} ${S(s.c.total)}`).includes(q)).map((s, i) => `<option value="${s.c.id}"${i ? '' : ' selected'}>${esc(s.c.numero)} · ${esc(s.c.hospital)} · ${S(s.c.total)} · ${fechaCorta(s.c.fecha)}</option>`).join('');
+    const q = sinTildes($('#filtro').value).toUpperCase().trim().split(/\s+/).filter(Boolean);
+    sel.innerHTML = l.filter(s => {
+      if (!q.length) return true;
+      const prods = (s.c.items || []).map(it => it.desc || '').join(' ');
+      const txt = sinTildes(`${s.c.numero} ${s.c.hospital} ${S(s.c.total)} ${s.c.total || ''} ${prods}`).toUpperCase();
+      return q.every(p => txt.includes(p));
+    }).map((s, i) => `<option value="${s.c.id}"${i ? '' : ' selected'}>${esc(s.c.numero)} · ${esc(s.c.hospital)} · ${S(s.c.total)} · ${fechaCorta(s.c.fecha)}</option>`).join('');
   };
   llenar(); $('#filtro').oninput = llenar; d.returnValue = '';
-  d.onclose = async () => { if (d.returnValue === 'ok' && sel.value) { alDia(o).cotId = sel.value; await cambio(); } };
+  d.onclose = async () => {
+    if (d.returnValue === 'ok' && sel.value) {
+      const ord = alDia(o);
+      ord.cotId = sel.value;
+      delete ord.desvinculada;
+      await cambio();
+    }
+  };
   d.showModal();
 }
 

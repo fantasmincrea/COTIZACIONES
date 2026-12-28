@@ -50,7 +50,7 @@ function estilosFecha(stylesDoc) {
   for (const nf of stylesDoc.getElementsByTagName('numFmt')) {
     const id = +(nf.getAttribute('numFmtId') || 0);
     const code = (nf.getAttribute('formatCode') || '').replace(/"[^"]*"|\[[^\]]*\]/g, '').toLowerCase();
-    if (!/[#0]/.test(code) && /(?:dd?|mm?|yy(?:yy)?)[\/\-](?:dd?|mm?|yy(?:yy)?)/.test(code)) personalizados.set(id, true);
+    if (!/[#0]/.test(code) && /(?:dd?|mm?|yy(?:yy)?)[\/\-.](?:dd?|mm?|yy(?:yy)?)/.test(code)) personalizados.set(id, true);
   }
   const cellXfs = stylesDoc.getElementsByTagName('cellXfs')[0];
   if (!cellXfs) return esFecha;
@@ -63,8 +63,8 @@ function estilosFecha(stylesDoc) {
 }
 
 function serialAFecha(n) {
-  if (!Number.isFinite(n) || n < 43831 || n > 55000 || Math.abs(n - Math.round(n)) > 1e-6) return limpiarNum(n);
-  const d = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000);
+  if (!Number.isFinite(n) || n < 43831 || n > 55000) return limpiarNum(n);
+  const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000);
   const dd = String(d.getUTCDate()).padStart(2, '0');
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   return `${dd}/${mm}/${d.getUTCFullYear()}`;

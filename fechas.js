@@ -44,7 +44,7 @@ function enTexto(t) {
 }
 
 const OTRA = /venc|vence|vigen|validez|caduc|entrega|plazo|hasta|inicio|termino|nacim|resoluc|decreto|\bley\b|\bd\.? ?s\.?\b|registro sanitario|contrato|requerim|recepc|referencia|\bref\b|version|convocatoria|inscrip/;
-const BUENA = /cotizac|emision|emitid|orden|documento|elaborac/;
+const BUENA = /cotizac|emision|emitid|orden|documento|elaborac|oferta|solicitud|presentac/;
 function puntuar(c, t, previa) {
   const antes = t.slice(previa, c.ini), i = antes.lastIndexOf('fecha'), tramo = i >= 0 ? antes.slice(i) : antes.slice(-35), despues = t.slice(c.fin, c.fin + 16);
   if (/^\s*(hasta|al\b)/.test(despues) || OTRA.test(tramo)) return 5;
@@ -62,7 +62,7 @@ export function buscarFecha(lineas, archivo = '') {
   filas.forEach((t, i) => {
     // Casillas "Día Mes Año" con los números en la misma fila o en las siguientes
     if (/dia\W+mes\W+ano/.test(t)) for (const s of filas.slice(i, i + 5)) {
-      const m = s.match(/(?:^|\s)(\d{1,2})\s+(\d{1,2})\s+(20\d{2})\s*$/), f = m && iso(m[1], m[2], m[3]);
+      const m = s.match(/(?:^|\s)(\d{1,2})\s+(\d{1,2})\s+(20\d{2})(?:\s|$)/), f = m && iso(m[1], m[2], m[3]);
       if (f) { suma(f, casillas++ ? 80 : 130); break; }
     }
     if (/unidad ejecutora/.test(t)) { const m = t.match(/\s(\d{1,2})\s+(\d{1,2})\s+(20\d{2})$/); if (m) suma(iso(m[1], m[2], m[3]), 110); }

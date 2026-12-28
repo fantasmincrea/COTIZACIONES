@@ -5,32 +5,51 @@ async function iniciar() {
   return T.createWorker('spa', 1, { workerPath: ruta('worker.min.js'), corePath: ruta('').replace(/\/$/, ''), langPath: ruta('').replace(/\/$/, ''), workerBlobURL: false, gzip: true });
 }
 const limpiar = s => s.replace(/[|\[\]{}()¡—_¦]+/g, ' ').trim();
+const normMonto = s => s.replace(/^(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})0$/, '$1.$2');
 
 function enFilas(palabras, alto) {
   const filas = [];
-  for (const p of palabras) {
+  const ord = [...palabras].sort((a, b) => (a.bbox.y0 + a.bbox.y1) - (b.bbox.y0 + b.bbox.y1));
+  for (const p of ord) {
     const s = limpiar(p.text); if (!s) continue;
-    const y = (p.bbox.y0 + p.bbox.y1) / 2, f = filas.find(f => Math.abs(f.y - y) < alto * 0.0055);
-    const t = s.split(/\s+/).map((s, i) => ({ x: p.bbox.x0 + i, s }));
+    const y = (p.bbox.y0 + p.bbox.y1) / 2;
+    let f = null, mejor = alto * 0.0055;
+    for (const r of filas) { const d = Math.abs(r.y - y); if (d < mejor) { mejor = d; f = r; } }
+    const t = s.split(/\s+/).map((tok, i) => ({ x: p.bbox.x0 + i, s: normMonto(tok) }));
     if (f) f.t.push(...t); else filas.push({ y, t });
   }
-  return filas.sort((a, b) => a.y - b.y).map(f => f.t.sort((a, b) => a.x - b.x).map(t => t.s));
+  filas.sort((a, b) => a.y - b.y);
+  // Si los montos de la derecha caen unos píxeles más abajo que la cantidad, se unen a la fila anterior
+  const esNum = s => /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(s);
+  const out = [];
+  for (const f of filas) {
+    const toks = f.t.sort((a, b) => a.x - b.x).map(t => t.s);
+    const prev = out[out.length - 1];
+    if (prev && toks.length <= 2 && toks.every(esNum) && f.y - prev.y < alto * 0.018 && prev.toks.some(esNum)) {
+      prev.toks.push(...toks);
+    } else {
+      out.push({ y: f.y, toks });
+    }
+  }
+  return out.map(f => f.toks);
 }
 
 // La fecha de las órdenes SIGA está en casillas: se amplía y se borran los bordes.
 async function fechaEnCasillas(w, pagina, palabras, escala, ancho, alto) {
   const cab = palabras.filter(p => p.bbox.y1 < alto * 0.25 && p.bbox.x0 > ancho * 0.6);
-  const a = cab.find(p => /a[ñn]o/i.test(p.text)) || cab.find(p => /\bmes\b/i.test(p.text));
+  const anio = cab.find(p => /a[ñnh][oa]/i.test(p.text));
+  const a = anio || cab.find(p => /\bmes\b/i.test(p.text));
   if (!a) return '';
-  const z = 2, x = Math.max(0, a.bbox.x1 - ancho * 0.115), y = a.bbox.y1 + alto * 0.0015;
-  const c = document.createElement('canvas'); c.width = Math.round(ancho * 0.135 * z); c.height = Math.round(alto * 0.0165 * z);
+  const z = 2, off = anio ? 0.12 : 0.085;
+  const x = Math.max(0, a.bbox.x1 - ancho * off), y = a.bbox.y1 + alto * 0.0015;
+  const c = document.createElement('canvas'); c.width = Math.round(ancho * 0.14 * z); c.height = Math.round(alto * 0.019 * z);
   const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
   await pagina.render({ canvasContext: g, viewport: pagina.getViewport({ scale: escala * z, offsetX: -x * z, offsetY: -y * z }), intent: 'print' }).promise;
   const W = c.width, H = c.height, d = g.getImageData(0, 0, W, H).data, negro = (i, j) => d[(j * W + i) * 4] < 150;
   const cols = [], fils = [];
-  for (let i = 0; i < W; i++) { let n = 0; for (let j = 0; j < H; j++) n += negro(i, j); if (n > H * 0.5) cols.push(i); }
+  for (let i = 0; i < W; i++) { let n = 0; for (let j = 0; j < H; j++) n += negro(i, j); if (n > H * 0.55) cols.push(i); }
   for (let j = 0; j < H; j++) { let n = 0; for (let i = 0; i < W; i++) n += negro(i, j); if (n > W * 0.5) fils.push(j); }
-  g.fillStyle = '#fff'; for (const i of cols) g.fillRect(i - 6, 0, 18, H); for (const j of fils) g.fillRect(0, j - 2, W, 5);
+  g.fillStyle = '#fff'; for (const i of cols) g.fillRect(i - 2, 0, 5, H); for (const j of fils) g.fillRect(0, j - 2, W, 5);
   await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789 ' });
   try {
     for (const modo of ['6', '7', '11']) {
