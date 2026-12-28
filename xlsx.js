@@ -48,21 +48,22 @@ function estilosFecha(stylesDoc) {
   if (!stylesDoc) return esFecha;
   const personalizados = new Map();
   for (const nf of stylesDoc.getElementsByTagName('numFmt')) {
-    const id = +(nf.getAttribute('numFmtId') || 0), code = (nf.getAttribute('formatCode') || '').toLowerCase();
-    if (/[dy]/.test(code) && !/^\[?\$/.test(code)) personalizados.set(id, true);
+    const id = +(nf.getAttribute('numFmtId') || 0);
+    const code = (nf.getAttribute('formatCode') || '').replace(/"[^"]*"|\[[^\]]*\]/g, '').toLowerCase();
+    if (!/[#0]/.test(code) && /(?:dd?|mm?|yy(?:yy)?)[\/\-](?:dd?|mm?|yy(?:yy)?)/.test(code)) personalizados.set(id, true);
   }
   const cellXfs = stylesDoc.getElementsByTagName('cellXfs')[0];
   if (!cellXfs) return esFecha;
   const xfs = [...cellXfs.getElementsByTagName('xf')];
   xfs.forEach((xf, idx) => {
     const id = +(xf.getAttribute('numFmtId') || 0);
-    if ((id >= 14 && id <= 22) || (id >= 45 && id <= 47) || personalizados.has(id)) esFecha.add(idx);
+    if ((id >= 14 && id <= 22) || personalizados.has(id)) esFecha.add(idx);
   });
   return esFecha;
 }
 
 function serialAFecha(n) {
-  if (!Number.isFinite(n) || n < 20000 || n > 80000) return String(n);
+  if (!Number.isFinite(n) || n < 43831 || n > 55000 || Math.abs(n - Math.round(n)) > 1e-6) return limpiarNum(n);
   const d = new Date(Date.UTC(1899, 11, 30) + Math.round(n) * 86400000);
   const dd = String(d.getUTCDate()).padStart(2, '0');
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -111,7 +112,8 @@ export async function leerHojaXlsx(bytes) {
           if (!vEl || vEl.textContent == null) continue;
           const raw = vEl.textContent;
           if (t === 's') val = ss[+raw] ?? '';
-          else if (t === 'str' || t === 'b' || t === 'e') val = raw;
+          else if (t === 'str') val = /^-?\d+(\.\d+)?$/.test(raw.trim()) ? limpiarNum(raw.trim()) : raw;
+          else if (t === 'b' || t === 'e') val = raw;
           else if (s !== null && fechasIdx.has(+s) && /^\d+(\.\d+)?$/.test(raw)) val = serialAFecha(+raw);
           else val = limpiarNum(raw);
         }
@@ -155,7 +157,8 @@ export async function leerLineasXlsx(bytes) {
           if (!vEl || vEl.textContent == null) continue;
           const raw = vEl.textContent;
           if (t === 's') val = ss[+raw] ?? '';
-          else if (t === 'str' || t === 'b' || t === 'e') val = raw;
+          else if (t === 'str') val = /^-?\d+(\.\d+)?$/.test(raw.trim()) ? limpiarNum(raw.trim()) : raw;
+          else if (t === 'b' || t === 'e') val = raw;
           else if (s !== null && fechasIdx.has(+s) && /^\d+(\.\d+)?$/.test(raw)) val = serialAFecha(+raw);
           else val = limpiarNum(raw);
         }
