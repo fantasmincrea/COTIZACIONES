@@ -442,14 +442,14 @@ async function revisarCarpeta() {
       if (!f) continue;
       const pdfEsperado = esXlsx(f.name) ? '_pdfs/' + ruta.replace(/\.xlsx$/i, '.pdf') : '';
       const pdfRuta = pdfEsperado && pdfsOcultos.has(pdfEsperado) ? pdfEsperado : '';
-      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 8, ...(pdfRuta ? { pdfRuta } : {}) };
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 9, ...(pdfRuta ? { pdfRuta } : {}) };
       let x = porRuta.get(ruta);
       // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
       if (!x) {
         x = todo().find(x => !x.ruta && x.huella === datos.huella) || todo().find(x => x.ruta && !rutas.has(x.ruta) && x.peso === f.size && x.fechaArchivo === f.lastModified);
         if (x) { Object.assign(x, datos, { archivo: f.name }); movio = true; }
       }
-      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && (x.lector === 8 || (x.fecha && x.hospital))) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
+      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 9) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
       const marca = f.size + '|' + f.lastModified, fallo = fallidos.get(ruta);
       if (fallo?.marca === marca && fallo.n >= 3) continue;
       leerlos.push({ f, x, datos, marca });
