@@ -244,7 +244,7 @@ const estados = (l, botones) => `<div class="mando"><div class="estados" role="g
 
 const botonVer = x => x.pdf || (x.ruta && carpeta && permiso) ? `<button class="t" data-ver="${x.id}">${(x.pdf || x.pdfRuta || !esXlsx(x.archivo)) ? 'Ver PDF' : 'Ver Excel'}</button>` : '';
 function verCotizaciones(k) {
-  const base = cots().filter(c => enHosp(c) && enMes(c)), es = { todas: () => true, si: c => k.esVigente(c) && k.ganado.has(c.id), no: c => k.esVigente(c) && !k.ganado.has(c.id), revisar: c => c.avisos.length > 0 };
+  const base = cots().filter(c => k.esVigente(c) && enHosp(c) && enMes(c)), es = { todas: () => true, si: c => k.ganado.has(c.id), no: c => !k.ganado.has(c.id), revisar: c => c.avisos.length > 0 };
   const l = ordenar(base.filter(es[est]).filter(halla));
   return estados([['todas', 'Todas'], ['si', 'Favorables'], ['no', 'Sin orden'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length]), `${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}<button data-a="nuevaCot">Agregar a mano</button>`) + herramientas(l) +
     (l.length ? `<div class="tabla lista"><table><thead><tr>${thL('Número', 'numero', 'numero')}${thL('Fecha', 'nueva', 'antigua')}${thL('Hospital', 'hospital', 'hospital')}${thL('Total', 'mayor', 'menor', 1)}<th>Estado</th><th></th></tr></thead><tbody>${l.map(c => {
