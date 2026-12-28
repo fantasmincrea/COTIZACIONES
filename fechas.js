@@ -69,8 +69,9 @@ export function buscarFecha(lineas, archivo = '') {
     const hall = enTexto(t); let previa = 0;
     for (const c of hall) {
       let p = puntuar(c, t, previa); previa = c.fin;
+      if (p === 25 && i < 8) p = 52; // Fecha en el encabezado del documento
       // El rótulo puede estar en la celda de arriba o de abajo
-      if (p === 25 || p === 60 || p === 0) for (const v of [filas[i - 1], filas[i + 1]]) if (v && v.length < 160 && /fecha/.test(v) && !enTexto(v).length) p = Math.max(p, OTRA.test(v) && !BUENA.test(v) ? 10 : c.dudosa ? 55 : 75);
+      if (p === 25 || p === 60 || p === 0 || p === 52) for (const v of [filas[i - 1], filas[i + 1]]) if (v && v.length < 160 && /fecha/.test(v) && !enTexto(v).length) p = Math.max(p, OTRA.test(v) && !BUENA.test(v) ? 10 : c.dudosa ? 55 : 75);
       suma(c.fecha, p);
     }
     // Fecha cortada en dos filas: "Lima, 23 de junio" / "de 2022"
@@ -80,7 +81,7 @@ export function buscarFecha(lineas, archivo = '') {
   const nombre = enTexto(plano(archivo).replace(/_/g, ' ').replace(/(\d{4}|\d\.\d{2})(?=[a-z])/g, '$1 ')).map(c => c.fecha), anio = filas.join('\n').match(/nro\.? ?:?\s*\d{1,2}\s*[-,.]\s*\d{1,4}\s*-\s*(20\d{2})/)?.[1];
   const total = new Map();
   for (const { fecha, p } of cand) { const x = total.get(fecha) || { fecha, p: 0, veces: 0 }; x.p = Math.max(x.p, p); x.veces++; total.set(fecha, x); }
-  const orden = [...total.values()].map(x => ({ ...x, p: x.p + Math.min(6, (x.veces - 1) * 2) + (nombre.includes(x.fecha) ? 4 : 0) + (anio && x.fecha.startsWith(anio) ? 4 : 0) })).sort((a, b) => b.p - a.p || b.fecha.localeCompare(a.fecha));
+  const orden = [...total.values()].map(x => ({ ...x, p: x.p + Math.min(6, (x.veces - 1) * 2) + (nombre.includes(x.fecha) ? 25 : 0) + (anio && x.fecha.startsWith(anio) ? 4 : 0) })).sort((a, b) => b.p - a.p || b.fecha.localeCompare(a.fecha));
   const [a, b] = orden, ver = f => f.split('-').reverse().join('/');
   if (!a || a.p < 20) return nombre[0] ? { fecha: nombre[0], aviso: 'Fecha tomada del nombre del archivo: compruébala', segura: false } : { fecha: '', aviso: 'No se encontró la fecha', segura: false };
   if (a.p < 50) return { fecha: a.fecha, aviso: 'Comprueba la fecha: el documento no indica claramente cuál es la de emisión', segura: false };

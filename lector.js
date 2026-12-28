@@ -1,5 +1,5 @@
 // Convierte el texto de un PDF en los datos de una cotización u orden de compra.
-import { buscarFecha } from './fechas.js?v=12';
+import { buscarFecha } from './fechas.js?v=14';
 export const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
   .replace(/\b(DE|DEL|LA|EL|NACIONAL|MINSA)\b/g, ' ').replace(/\s+/g, ' ').trim();
@@ -126,7 +126,7 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   if (total === null) {
     total = suma;
     if (!items.length) avisos.push(lineas.length < 4 ? 'El PDF parece escaneado: escribe los datos a mano' : 'No se encontró el total');
-    else if (!items.every((it, i) => it.n === i + 1)) avisos.push('Total calculado sumando productos: puede faltar alguno');
+    else if (!excel && !items.every((it, i) => it.n === i + 1)) avisos.push('Total calculado sumando productos: puede faltar alguno');
   } else if (Math.abs(total - suma) > 0.05) avisos.push('Los productos leídos no suman el total');
   if (aviso) avisos.push(aviso);
   if (!numeroCot) avisos.push('No se encontró el número');
