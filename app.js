@@ -180,16 +180,34 @@ const verDoc = x => esXlsx(x.archivo)
   ? verTablaXlsx(x)
   : verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => x.pdf ? pdfCompartido(x) : archivoDe(x));
 
-function verTablaXlsx(x) {
+async function verTablaXlsx(x) {
   const d = $('#visor'), hojas = $('#hojas');
   $('#tituloVisor').textContent = x.archivo;
   $('#detalleVisor').textContent = `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`;
-  const filas = (x.items || []).map(it => `<tr><td>${it.n || ''}</td><td>${esc(it.desc || '')}</td><td class="n">${it.cant}</td><td class="n">${S(it.precio)}</td><td class="n">${S(it.total)}</td></tr>`).join('');
-  hojas.innerHTML = filas
-    ? `<div class="tabla" style="background:#fff;padding:16px;border-radius:12px;width:100%;max-width:960px"><table><thead><tr><th>#</th><th>Producto</th><th class="n">Cant.</th><th class="n">P. Unit.</th><th class="n">Total</th></tr></thead><tbody>${filas}</tbody></table></div>`
-    : '<p style="color:#fff">Este Excel no tiene filas de productos detectadas, pero su total quedó guardado.</p>';
+  hojas.innerHTML = '<p style="color:#cbd5e1;padding:20px">Abriendo Excel…</p>';
   document.body.classList.add('fijo');
   d.showModal();
+  let filasHtml = '';
+  try {
+    if (x.ruta && carpeta && permiso) {
+      const f = await archivoDe(x);
+      const lineas = await leerLineasXlsx(new Uint8Array(await f.arrayBuffer()));
+      filasHtml = lineas.map((l, idx) =>
+        `<tr>${l.map(c => idx === 0 ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`).join('')}</tr>`
+      ).join('');
+    }
+  } catch (e) { console.warn(e); }
+  if (!filasHtml) {
+    const items = (x.items || []).map(it =>
+      `<tr><td>${it.n || ''}</td><td>${esc(it.desc || '')}</td><td class="n">${it.cant}</td><td class="n">${S(it.precio)}</td><td class="n">${S(it.total)}</td></tr>`
+    ).join('');
+    filasHtml = items ? `<thead><tr><th>#</th><th>Producto</th><th class="n">Cant.</th><th class="n">P. Unit.</th><th class="n">Total</th></tr></thead><tbody>${items}</tbody>` : '';
+  } else {
+    filasHtml = `<tbody>${filasHtml}</tbody>`;
+  }
+  hojas.innerHTML = filasHtml
+    ? `<div class="tabla" style="width:100%;max-width:1040px;align-self:flex-start"><table>${filasHtml}</table></div>`
+    : '<p style="color:#cbd5e1;padding:20px">No se encontraron filas para mostrar.</p>';
 }
 // Orden y búsqueda de las listas; funcionan con cualquier año, mes y hospital elegidos
 const ORDENES = {

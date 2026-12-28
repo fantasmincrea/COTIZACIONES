@@ -77,7 +77,7 @@ function hospitalDeTexto(lineas) {
     if (/^(hospital|red (asistencial|prestacional|de salud)|instituto nacional)\b/i.test(s) && s.length < 90) return nombrePropio(s.replace(/\s*-\s*MINSA\b/i, ''));
   return '';
 }
-const hospitalDeArchivo = a => { const m = a.match(/^(\D.+?)\s*\(\s*\d/); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
+const hospitalDeArchivo = a => { const m = a.match(/^(\D.+?)\s*(?:\(\s*\d|\b\d{1,2}\s*,\s*\d{3}\b)/); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
 
 export function esOrden(lineas, archivo) {
   if (lineas.some(l => /orden de compra\s*-\s*gu[ií]a/i.test(l.join(' ')))) return true;
