@@ -1,5 +1,5 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes } from './lector.js?v=14';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=15';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=2';
 import { buscarFecha } from './fechas.js?v=13';
 import { prepararVisor, verPDF } from './visor.js?v=13';
@@ -60,7 +60,7 @@ const cots = () => activos(D.cotizaciones), ords = () => activos(D.ordenes), tod
 const grupo = c => c.numero ? `${c.anio}|${c.numero}|${claveHospital(c.hospital)}` : c.id;
 function calcular() {
   const vig = new Map(), porId = new Map();
-  const peso = c => [c.preferida || 0, c.version || 0, c.alta || 0];
+  const peso = c => [c.preferida || 0, Math.max(c.version || 0, versionDeArchivo(c.archivo || '')), c.alta || 0];
   for (const c of cots()) {
     porId.set(c.id, c);
     const a = vig.get(grupo(c)), x = peso(c), y = a && peso(a), i = a ? x.findIndex((v, k) => v !== y[k]) : 0;

@@ -79,6 +79,33 @@ function hospitalDeTexto(lineas) {
 }
 const hospitalDeArchivo = a => { const m = a.match(/^(\D.+?)\s*(?:\(\s*\d|\b\d{1,2}\s*,\s*\d{3}\b)/); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
 
+function aRomano(s) {
+  const m = { I: 1, V: 5, X: 10, L: 50 };
+  let tot = 0, prev = 0;
+  for (const ch of s.toUpperCase().split('').reverse()) {
+    const v = m[ch] || 0;
+    if (!v) return 0;
+    tot += v < prev ? -v : v;
+    prev = v;
+  }
+  return tot;
+}
+
+export function versionDeArchivo(a) {
+  let ver = 0;
+  const mod = a.match(/\bMOD\s*R?\s*(\d+|[IVXL]+)?\b/i);
+  if (mod) {
+    const n = mod[1] ? (/^\d+$/.test(mod[1]) ? +mod[1] : aRomano(mod[1])) : 0;
+    ver = Math.max(ver, 100 + n);
+  }
+  const act = a.match(/\bACT(?:UALIZAD[OA])?\.?(?:\s+(\d+|[IVXL]+))?\b/i);
+  if (act) {
+    const n = act[1] ? (/^\d+$/.test(act[1]) ? +act[1] : aRomano(act[1])) : 1;
+    ver = Math.max(ver, n || 1);
+  }
+  return ver;
+}
+
 export function esOrden(lineas, archivo) {
   if (lineas.some(l => /orden de compra\s*-\s*gu[ií]a/i.test(l.join(' ')))) return true;
   if (lineas.some(l => /\bN\S{0,2} Orden de Compra\s*:/i.test(l.join(' ')))) return true;
@@ -106,8 +133,7 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   const hospital = hospitalDeArchivo(archivo) || hospitalDeTexto(lineas);
   if (!hospital) avisos.push('No se encontró el hospital');
   if (imagen) avisos.push('Leída de una imagen: comprueba los datos');
-  const v = archivo.match(/MOD\s*R?\s*(\d*)/i);
-  return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, total, items, avisos, version: v ? 1 + (+v[1] || 0) : 0 };
+  return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, total, items, avisos, version: versionDeArchivo(archivo) };
 }
 
 export function leerOrden(lineas, archivo, imagen, excel = false) {
