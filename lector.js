@@ -127,7 +127,11 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
     total = suma;
     if (!items.length) avisos.push(lineas.length < 4 ? 'El PDF parece escaneado: escribe los datos a mano' : 'No se encontró el total');
     else if (!excel && !items.every((it, i) => it.n === i + 1)) avisos.push('Total calculado sumando productos: puede faltar alguno');
-  } else if (Math.abs(total - suma) > 0.05) avisos.push('Los productos leídos no suman el total');
+  } else if (Math.abs(total - suma) > 0.05) {
+    avisos.push(items.length && suma > 0
+      ? `URGENTE: REVISAR PRECIO — En el documento dice S/ ${total.toFixed(2)}, pero la suma real de los ${items.length} productos es S/ ${suma.toFixed(2)}`
+      : 'Los productos leídos no suman el total');
+  }
   if (aviso) avisos.push(aviso);
   if (!numeroCot) avisos.push('No se encontró el número');
   const hospital = hospitalDeArchivo(archivo) || hospitalDeTexto(lineas);

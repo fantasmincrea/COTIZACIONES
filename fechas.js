@@ -29,7 +29,7 @@ function enTexto(t) {
   const r = [], hay = (i, f) => r.some(x => i < x.fin && f > x.ini);
   const pon = (m, fecha, extra) => { const ini = m.index, fin = ini + m[0].length; if (fecha && !hay(ini, fin)) r.push({ fecha, ini, fin, ...extra }); };
   const anio = '(2[\\s.,]{0,2}0\\s?\\d\\s?\\d|\\d{2})(?![\\d])';
-  for (const m of t.matchAll(new RegExp('(?<!\\d)(\\d{1,2})\\s*[°º]?\\s*(?:dias? del mes )?(?:de\\s+|[-/.]\\s*)?([a-z]{3,10})\\.?\\s*(?:del?\\s+|[-/.,]\\s*)?(?:ano\\s+)?' + anio, 'g'))) {
+  for (const m of t.matchAll(new RegExp('(?<!\\d)0?(\\d{1,2})\\s*[°º]?\\s*(?:dias? del mes )?(?:de\\s+|[-/.]\\s*)?([a-z]{3,10})\\.?\\s*(?:del?\\s+|[-/.,]\\s*)?(?:ano\\s+)?' + anio, 'g'))) {
     const n = numeroMes(m[2]), a = m[3].replace(/\D/g, '');
     if (n && (n.exacto || a.length === 4)) pon(m, iso(m[1], n.m, a), { letras: true });
   }
