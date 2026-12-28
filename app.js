@@ -176,9 +176,9 @@ function verPortada(k) {
 }
 const cambiarVista = v => { vista = v; est = 'todas'; busca = ''; decir(''); pintar(); scrollTo(0, 0); };
 const esXlsx = a => /\.xlsx$/i.test(a || '');
-const verDoc = x => esXlsx(x.archivo)
-  ? verTablaXlsx(x)
-  : verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => x.pdf ? pdfCompartido(x) : archivoDe(x));
+const verDoc = x => (x.pdf || x.pdfRuta || !esXlsx(x.archivo))
+  ? verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => x.pdf ? pdfCompartido(x) : archivoDe({ ruta: x.pdfRuta || x.ruta }))
+  : verTablaXlsx(x);
 
 async function verTablaXlsx(x) {
   const d = $('#visor'), hojas = $('#hojas');
@@ -242,7 +242,7 @@ const thL = (t, a, b, n) => `<th${n ? ' class="n"' : ''}${orden === a || orden =
 const herramientas = l => `<div class="acciones filtros"><label>Ordenar por <select id="orden">${Object.entries(ORDENES).map(([v, [t]]) => `<option value="${v}"${v === orden ? ' selected' : ''}>${t}</option>`).join('')}</select></label><label>Buscar <input id="busca" type="search" placeholder="Número, hospital o monto" value="${esc(busca)}"></label><span class="mini">${l.length} en la lista, por ${S(suma(l, x => x.total))}</span></div>`;
 const estados = (l, botones) => `<div class="mando"><div class="estados" role="group" aria-label="Estado">${l.map(([id, t, n]) => `<button data-est="${id}" aria-pressed="${est === id}">${t} <b>${n}</b></button>`).join('')}</div><div class="acciones">${botones}</div></div>`;
 
-const botonVer = x => x.pdf || (x.ruta && carpeta && permiso) ? `<button class="t" data-ver="${x.id}">${esXlsx(x.archivo) ? 'Ver Excel' : 'Ver PDF'}</button>` : '';
+const botonVer = x => x.pdf || (x.ruta && carpeta && permiso) ? `<button class="t" data-ver="${x.id}">${(x.pdf || x.pdfRuta || !esXlsx(x.archivo)) ? 'Ver PDF' : 'Ver Excel'}</button>` : '';
 function verCotizaciones(k) {
   const base = cots().filter(c => enHosp(c) && enMes(c)), es = { todas: () => true, si: c => k.esVigente(c) && k.ganado.has(c.id), no: c => k.esVigente(c) && !k.ganado.has(c.id), revisar: c => c.avisos.length > 0 };
   const l = ordenar(base.filter(es[est]).filter(halla));
@@ -391,10 +391,27 @@ const puedeCarpeta = 'showDirectoryPicker' in window, fallidos = new Map();
 async function listar(dir, base = '') {
   const l = [];
   for await (const h of dir.values()) {
-    if (h.kind === 'directory') l.push(...await listar(h, base + h.name + '/'));
+    if (h.kind === 'directory') {
+      if (!base && (h.name === '_pdfs' || h.name === 'pagina-cotizaciones')) continue;
+      l.push(...await listar(h, base + h.name + '/'));
+    }
     else if (/\.(pdf|xlsx)$/i.test(h.name)) l.push({ ruta: base + h.name, h });
   }
   return l;
+}
+async function listarPdfsOcultos() {
+  const set = new Set();
+  try {
+    const d = await carpeta.getDirectoryHandle('_pdfs');
+    async function rec(sub, base = '_pdfs/') {
+      for await (const h of sub.values()) {
+        if (h.kind === 'directory') await rec(h, base + h.name + '/');
+        else if (/\.pdf$/i.test(h.name)) set.add(base + h.name);
+      }
+    }
+    await rec(d);
+  } catch {}
+  return set;
 }
 async function archivoDe(x) {
   const partes = x.ruta.split('/'), nombre = partes.pop(); let dir = carpeta;
@@ -410,11 +427,22 @@ async function revisarCarpeta() {
   ocupado = true; let nuevos = 0, cambiados = 0, movio = false;
   try {
     await traer();
-    const lista = await listar(carpeta), rutas = new Set(lista.map(a => a.ruta)), porRuta = new Map(todo().filter(x => x.ruta).map(x => [x.ruta, x])), leerlos = [];
+    const [lista, pdfsOcultos] = await Promise.all([listar(carpeta), listarPdfsOcultos()]);
+    const rutas = new Set(lista.map(a => a.ruta)), porRuta = new Map(todo().filter(x => x.ruta).map(x => [x.ruta, x])), leerlos = [];
+    for (const x of porRuta.values()) {
+      const esperado = esXlsx(x.archivo) ? '_pdfs/' + x.ruta.replace(/\.xlsx$/i, '.pdf') : '';
+      const nuevoPdf = esperado && pdfsOcultos.has(esperado) ? esperado : '';
+      if ((x.pdfRuta || '') !== nuevoPdf) {
+        if (nuevoPdf) x.pdfRuta = nuevoPdf; else delete x.pdfRuta;
+        movio = true;
+      }
+    }
     for (let i = 0; i < lista.length; i += 50) await Promise.all(lista.slice(i, i + 50).map(async a => { a.f = await a.h.getFile().catch(() => null); }));
     for (const { ruta, f } of lista) {
       if (!f) continue;
-      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 7 };
+      const pdfEsperado = esXlsx(f.name) ? '_pdfs/' + ruta.replace(/\.xlsx$/i, '.pdf') : '';
+      const pdfRuta = pdfEsperado && pdfsOcultos.has(pdfEsperado) ? pdfEsperado : '';
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 7, ...(pdfRuta ? { pdfRuta } : {}) };
       let x = porRuta.get(ruta);
       // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
       if (!x) {
