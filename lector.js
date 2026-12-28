@@ -29,29 +29,38 @@ function numero(s) {
   const t = s.replace(/^S\/\.?\s*/i, '').trim();
   return /^(\d{1,3}(,\d{3})+|\d+)(\.\d*)?$/.test(t) ? Number(t.replace(/,/g, '')) : null;
 }
-const esMonto = s => /\d\.\d{2}$/.test(s.trim());
+const esMonto = (s, excel = false) => excel ? numero(s) !== null : /\d\.\d{2}$/.test(s.trim());
 
-function buscarProductos(lineas) {
+function buscarProductos(lineas, excel = false) {
   const items = [];
   for (const l of lineas) {
     const nums = l.map((s, i) => ({ i, s, v: numero(s) })).filter(n => n.v !== null);
     if (nums.length < 3) continue;
-    const total = nums[nums.length - 1], precio = nums[nums.length - 2];
-    if (!esMonto(total.s) || !total.v) continue;
-    const cant = nums.slice(0, -2).reverse().find(q => q.v > 0 && Math.abs(q.v * precio.v - total.v) <= Math.max(0.02, q.v * 0.00051));
+    let total = nums[nums.length - 1], precio = nums[nums.length - 2], cant = null;
+    if (!excel) {
+      if (!esMonto(total.s) || !total.v) continue;
+      cant = nums.slice(0, -2).reverse().find(q => q.v > 0 && Math.abs(q.v * precio.v - total.v) <= Math.max(0.02, q.v * 0.00051));
+    } else {
+      for (let j = nums.length - 1; j >= 2; j--) {
+        const tj = nums[j], pj = nums[j - 1];
+        if (!tj.v || !pj.v) continue;
+        const cq = nums.slice(0, j - 1).reverse().find(q => q.v > 0 && Math.abs(q.v * pj.v - tj.v) <= Math.max(0.05, q.v * 0.001));
+        if (cq) { total = tj; precio = pj; cant = cq; break; }
+      }
+    }
     if (!cant) continue;
     const desc = l.slice(0, cant.i).filter(s => numero(s) === null && s.length > 4).sort((a, b) => b.length - a.length)[0] || '';
     items.push({ n: numero(l[0]) || 0, desc, cant: cant.v, precio: precio.v, total: total.v });
   }
   return items;
 }
-function buscarTotal(lineas) {
+function buscarTotal(lineas, excel = false) {
   let r = null;
   for (const l of lineas) {
-    if (!l.some(s => /^(importe |monto |valor |precio )?total( general)?( s\/\.?)?\s*:?$/i.test(s) || /^total\b.*\d\.\d{2}$/i.test(s))) continue;
+    if (!l.some(s => /^(importe |monto |valor |precio )?total( general)?( s\/\.?)?\s*:?$/i.test(s) || /^total\b.*\d(\.\d{2})?$/i.test(s))) continue;
     for (const s of l) {
       const v = numero(s.replace(/^.*total[^\d]*/i, ''));
-      if (v !== null && esMonto(s)) r = v;
+      if (v !== null && esMonto(s, excel)) r = v;
     }
   }
   return r;
@@ -77,15 +86,15 @@ export function esOrden(lineas, archivo) {
   return /^(o\s*\/?\s*c\b|orden\b|45\d{8})/i.test(archivo);
 }
 
-export function leerCotizacion(lineas, archivo, imagen) {
+export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   const texto = lineas.map(l => l.join(' ')).join('\n'), avisos = [];
   const m = texto.match(/(?:U\.?\s*M\.?|COTIZACI[OÓ]N)\s*Nro\.?\s*:?\s*(\d{1,2})\s*[-,.]\s*(\d{1,4})\s*-\s*(\d{4})/i);
-  const f = archivo.match(/\(\s*(\d{1,2})\s*[,.\-]\s*(\d{1,4})\s*\)/);
+  const f = archivo.match(/\(\s*(\d{1,2})\s*[,.\-]\s*(\d{1,4})\s*\)/) || archivo.match(/\b(\d{1,2})\s*,\s*(\d{3,4})\b/);
   const n = m || f, { fecha, aviso, segura } = buscarFecha(lineas, archivo);
   const numeroCot = n ? n[1].padStart(2, '0') + ',' + n[2].padStart(3, '0') : '';
   const anio = m ? m[3] : fecha.slice(0, 4);
-  const items = buscarProductos(lineas), suma = redondo(items.reduce((s, i) => s + i.total, 0));
-  let total = buscarTotal(lineas);
+  const items = buscarProductos(lineas, excel), suma = redondo(items.reduce((s, i) => s + i.total, 0));
+  let total = buscarTotal(lineas, excel);
   if (total === null && lineas.some(l => l.length <= 2 && l.some(s => esMonto(s) && numero(s) !== null && Math.abs(numero(s) - suma) < 0.05))) total = suma;
   if (total === null) {
     total = suma;
@@ -101,15 +110,15 @@ export function leerCotizacion(lineas, archivo, imagen) {
   return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, total, items, avisos, version: v ? 1 + (+v[1] || 0) : 0 };
 }
 
-export function leerOrden(lineas, archivo, imagen) {
+export function leerOrden(lineas, archivo, imagen, excel = false) {
   const texto = sinTildes(lineas.map(l => l.join(' ')).join('\n')), avisos = [];
   const essalud = texto.match(/essalud|seguro social de salud/i);
   const red = essalud && texto.match(/\bRED (?:ASISTENCIAL|PRESTACIONAL) [A-Z ]{3,40}?(?=\s*(?:-|\n|$))/i);
   const m = (essalud && texto.match(/\b(45\d{8})\b/)) || texto.match(/ORDEN(?:\s+DE)?\s+COMPRA[^\d\n]{0,60}(\d[\d\-]{2,})/i)
     || archivo.match(/(?:\bO\s*\/?\s*C\b|COMPRA)[^\d]{0,8}(\d+)/i) || archivo.match(/(\d{3,})/);
   const ue = lineas.map(l => l.join(' ')).join('\n').match(/UNIDAD EJECUTORA\s*:?\s*(?:\d+\s+)?([^\n]{4,110})/i);
-  const items = buscarProductos(lineas), suma = redondo(items.reduce((s, i) => s + i.total, 0));
-  let escrito = buscarTotal(lineas);
+  const items = buscarProductos(lineas, excel), suma = redondo(items.reduce((s, i) => s + i.total, 0));
+  let escrito = buscarTotal(lineas, excel);
   if (escrito === null && imagen) {
     // En hojas torcidas el rótulo TOTAL queda en otra fila: vale el mayor monto que se repite 3 veces
     const montos = lineas.flat().filter(esMonto).map(numero).filter(Boolean);

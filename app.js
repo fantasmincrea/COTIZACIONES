@@ -1,5 +1,6 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes } from './lector.js?v=13';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes } from './lector.js?v=14';
+import { leerLineasXlsx } from './xlsx.js?v=1';
 import { buscarFecha } from './fechas.js?v=13';
 import { prepararVisor, verPDF } from './visor.js?v=13';
 import { crearExcel, celda, columna, dia } from './excel.js?v=13';
@@ -103,7 +104,7 @@ function tablaGrupo(filas, titulo, accion) {
     <td class="colbarra"><div class="pista" data-w="${f.cot / max * 100}" title="${esc(f.nombre)}: ganado ${S(f.gan)} de ${S(f.cot)}"><i data-w="${f.cot ? Math.min(100, f.gan / f.cot * 100) : 0}"></i></div></td></tr>`).join('') +
     `</tbody><tfoot><tr><td>Total general</td><td class="n">${t(f => f.n)}</td><td class="n">${S(t(f => f.cot))}</td><td class="n">${t(f => f.fav)}</td><td class="n">${S(t(f => f.gan))}</td><td class="n">${pct(t(f => f.gan), t(f => f.cot))}</td><td></td></tr></tfoot></table></div>`;
 }
-const zona = (tipo, txt, sub) => `<div class="soltar" data-zona="${tipo}"><p><strong>${txt}</strong></p><p class="mini">${sub}</p><button class="p" data-elegir="${tipo}">Elegir archivos PDF</button></div>`;
+const zona = (tipo, txt, sub) => `<div class="soltar" data-zona="${tipo}"><p><strong>${txt}</strong></p><p class="mini">${sub}</p><button class="p" data-elegir="${tipo}">Elegir archivos PDF o Excel</button></div>`;
 
 function verResumen(k) {
   const dHosp = k.vigentes.filter(enHosp), sel = dHosp.filter(enMes);
@@ -174,7 +175,22 @@ function verPortada(k) {
   return cab;
 }
 const cambiarVista = v => { vista = v; est = 'todas'; busca = ''; decir(''); pintar(); scrollTo(0, 0); };
-const verDoc = x => verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => x.pdf ? pdfCompartido(x) : archivoDe(x));
+const esXlsx = a => /\.xlsx$/i.test(a || '');
+const verDoc = x => esXlsx(x.archivo)
+  ? verTablaXlsx(x)
+  : verPDF(pdfjs, x.archivo, `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`, () => x.pdf ? pdfCompartido(x) : archivoDe(x));
+
+function verTablaXlsx(x) {
+  const d = $('#visor'), hojas = $('#hojas');
+  $('#tituloVisor').textContent = x.archivo;
+  $('#detalleVisor').textContent = `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`;
+  const filas = (x.items || []).map(it => `<tr><td>${it.n || ''}</td><td>${esc(it.desc || '')}</td><td class="n">${it.cant}</td><td class="n">${S(it.precio)}</td><td class="n">${S(it.total)}</td></tr>`).join('');
+  hojas.innerHTML = filas
+    ? `<div class="tabla" style="background:#fff;padding:16px;border-radius:12px;width:100%;max-width:960px"><table><thead><tr><th>#</th><th>Producto</th><th class="n">Cant.</th><th class="n">P. Unit.</th><th class="n">Total</th></tr></thead><tbody>${filas}</tbody></table></div>`
+    : '<p style="color:#fff">Este Excel no tiene filas de productos detectadas, pero su total quedó guardado.</p>';
+  document.body.classList.add('fijo');
+  d.showModal();
+}
 // Orden y búsqueda de las listas; funcionan con cualquier año, mes y hospital elegidos
 const ORDENES = {
   nueva: ['Fecha: más nueva primero', (a, b) => b.fecha.localeCompare(a.fecha)],
@@ -190,7 +206,7 @@ const thL = (t, a, b, n) => `<th${n ? ' class="n"' : ''}${orden === a || orden =
 const herramientas = l => `<div class="acciones filtros"><label>Ordenar por <select id="orden">${Object.entries(ORDENES).map(([v, [t]]) => `<option value="${v}"${v === orden ? ' selected' : ''}>${t}</option>`).join('')}</select></label><label>Buscar <input id="busca" type="search" placeholder="Número, hospital o monto" value="${esc(busca)}"></label><span class="mini">${l.length} en la lista, por ${S(suma(l, x => x.total))}</span></div>`;
 const estados = (l, botones) => `<div class="mando"><div class="estados" role="group" aria-label="Estado">${l.map(([id, t, n]) => `<button data-est="${id}" aria-pressed="${est === id}">${t} <b>${n}</b></button>`).join('')}</div><div class="acciones">${botones}</div></div>`;
 
-const botonVer = x => x.pdf || (x.ruta && carpeta && permiso) ? `<button class="t" data-ver="${x.id}">Ver PDF</button>` : '';
+const botonVer = x => x.pdf || (x.ruta && carpeta && permiso) ? `<button class="t" data-ver="${x.id}">${esXlsx(x.archivo) ? 'Ver Excel' : 'Ver PDF'}</button>` : '';
 function verCotizaciones(k) {
   const base = cots().filter(c => enHosp(c) && enMes(c)), es = { todas: () => true, si: c => k.esVigente(c) && k.ganado.has(c.id), no: c => k.esVigente(c) && !k.ganado.has(c.id), revisar: c => c.avisos.length > 0 };
   const l = ordenar(base.filter(es[est]).filter(halla));
@@ -241,7 +257,7 @@ function verCarpeta() {
   if (aviso0) return `<div class="soltar"><p><strong>${aviso0}</strong></p></div>`;
   if (lectura) return '';
   if (!puedeCarpeta) return zona('cot', 'Arrastra aquí las cotizaciones y órdenes de compra', 'Este navegador no puede leer una carpeta. Usa Chrome o Edge en una computadora para que se carguen solas.');
-  if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF</strong></p><p class="mini">Se hace una sola vez. La página lee los archivos en tu computadora y no los sube a internet.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>`;
+  if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF o Excel</strong></p><p class="mini">Se hace una sola vez. La página lee los archivos en tu computadora y no los sube a internet.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>`;
   if (!permiso) return `<div class="soltar"><p><strong>Chrome pide tu permiso para volver a leer la carpeta ${esc(carpeta.name)}</strong></p><p class="mini">Elige "Permitir en cada visita" para que no lo pregunte más.</p><button class="p" data-a="permitir">Dar permiso</button> <button data-a="conectar">Elegir otra carpeta</button></div>`;
   return '';
 }
@@ -291,16 +307,17 @@ const cambio = async () => { pintar(); await guardar(); };
 // --- Lectura de PDF ---
 async function leer(f, tipo, progreso) {
   const bytes = async () => new Uint8Array(await f.arrayBuffer());
-  let lineas = await leerLineas(pdfjs, await bytes()), imagen = false;
-  if (lineas.flat().join('').length < 40) {
+  const excel = esXlsx(f.name);
+  let lineas = excel ? await leerLineasXlsx(await bytes()) : await leerLineas(pdfjs, await bytes()), imagen = false;
+  if (!excel && lineas.flat().join('').length < 40) {
     decir(`${progreso} Es una hoja escaneada: tarda unos segundos.`);
     try { lineas = await leerImagen(pdfjs, await bytes()); imagen = true; } catch (e) { console.warn('No se pudo leer la imagen', e); }
   }
   const conocida = lineas.some(l => /cotizaci[oó]n/i.test(l.join(' ')));
   const real = esOrden(lineas, f.name) ? 'oc' : conocida ? 'cot' : tipo || 'cot';
-  const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name, imagen);
+  const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name, imagen, excel);
   // Si el texto no trae una fecha clara, puede estar dentro de una imagen de la hoja
-  if (!x.fechaSegura && !imagen) {
+  if (!excel && !x.fechaSegura && !imagen) {
     try { const g = buscarFecha(await leerImagen(pdfjs, await bytes()), f.name); if (g.segura) { x.avisos = x.avisos.filter(a => !/fecha/i.test(a)); x.fecha = g.fecha; if (real === 'cot') x.anio ||= g.fecha.slice(0, 4); if (g.aviso) x.avisos.push(g.aviso); } } catch (e) { console.warn(e); }
   }
   if (real === 'cot' && !conocida && !tipo) x.avisos.unshift('No se reconoce como cotización ni como orden de compra');
@@ -319,8 +336,8 @@ function anotar({ x, real }, previo, datos) {
 async function cargar(files, tipo) {
   if (ocupado) return decir('Espera a que termine la carga actual.');
   if (lectura || aviso0) return;
-  const pdfs = [...files].filter(f => /\.pdf$/i.test(f.name)), mal = [];
-  if (!pdfs.length) return decir('Solo se pueden leer archivos PDF.');
+  const pdfs = [...files].filter(f => /\.(pdf|xlsx)$/i.test(f.name)), mal = [];
+  if (!pdfs.length) return decir('Solo se pueden leer archivos PDF o Excel (.xlsx).');
   ocupado = true; let bien = 0, rep = 0;
   try {
     for (const [i, f] of pdfs.entries()) {
@@ -339,7 +356,7 @@ async function listar(dir, base = '') {
   const l = [];
   for await (const h of dir.values()) {
     if (h.kind === 'directory') l.push(...await listar(h, base + h.name + '/'));
-    else if (/\.pdf$/i.test(h.name)) l.push({ ruta: base + h.name, h });
+    else if (/\.(pdf|xlsx)$/i.test(h.name)) l.push({ ruta: base + h.name, h });
   }
   return l;
 }
