@@ -129,8 +129,8 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
     else if (!excel && !items.every((it, i) => it.n === i + 1)) avisos.push('Total calculado sumando productos: puede faltar alguno');
   } else if (Math.abs(total - suma) > 0.05) {
     avisos.push(items.length && suma > 0
-      ? `URGENTE: REVISAR PRECIO — En el documento dice S/ ${total.toFixed(2)}, pero la suma real de los ${items.length} productos es S/ ${suma.toFixed(2)}`
-      : 'Los productos leídos no suman el total');
+      ? `MONTO ERRÓNEO. REVISAR — En el documento dice S/ ${total.toFixed(2)}, pero el monto real es S/ ${suma.toFixed(2)}`
+      : 'MONTO ERRÓNEO. REVISAR');
   }
   if (aviso) avisos.push(aviso);
   if (!numeroCot) avisos.push('No se encontró el número');
