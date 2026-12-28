@@ -1,6 +1,6 @@
 import * as pdfjs from './lib/pdf.min.js';
 import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes } from './lector.js?v=14';
-import { leerLineasXlsx } from './xlsx.js?v=1';
+import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=2';
 import { buscarFecha } from './fechas.js?v=13';
 import { prepararVisor, verPDF } from './visor.js?v=13';
 import { crearExcel, celda, columna, dia } from './excel.js?v=13';
@@ -184,30 +184,48 @@ async function verTablaXlsx(x) {
   const d = $('#visor'), hojas = $('#hojas');
   $('#tituloVisor').textContent = x.archivo;
   $('#detalleVisor').textContent = `${x.numero || 'Sin número'} · ${x.hospital || 'Sin hospital'} · ${fechaCorta(x.fecha)} · ${S(x.total)}`;
-  hojas.innerHTML = '<p style="color:#cbd5e1;padding:20px">Abriendo Excel…</p>';
+  hojas.innerHTML = '<p style="color:#334155;padding:20px">Abriendo Excel…</p>';
   document.body.classList.add('fijo');
   d.showModal();
-  let filasHtml = '';
+  let tablaHtml = '', archivoObj = null;
   try {
     if (x.ruta && carpeta && permiso) {
-      const f = await archivoDe(x);
-      const lineas = await leerLineasXlsx(new Uint8Array(await f.arrayBuffer()));
-      filasHtml = lineas.map((l, idx) =>
-        `<tr>${l.map(c => idx === 0 ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`).join('')}</tr>`
-      ).join('');
+      archivoObj = await archivoDe(x);
+      const { filas, maxCols } = await leerHojaXlsx(new Uint8Array(await archivoObj.arrayBuffer()));
+      if (filas.length) {
+        const cols = Math.max(1, maxCols);
+        tablaHtml = filas.map(r => {
+          const celdas = Array.from({ length: cols }, (_, i) =>
+            `<td style="border:1px solid #cbd5e1;padding:6px 10px;color:#0f172a;background:#fff;white-space:pre-wrap;font-size:13px">${esc(r[i] || '')}</td>`
+          ).join('');
+          return `<tr>${celdas}</tr>`;
+        }).join('');
+      }
     }
   } catch (e) { console.warn(e); }
-  if (!filasHtml) {
+  if (!tablaHtml) {
     const items = (x.items || []).map(it =>
-      `<tr><td>${it.n || ''}</td><td>${esc(it.desc || '')}</td><td class="n">${it.cant}</td><td class="n">${S(it.precio)}</td><td class="n">${S(it.total)}</td></tr>`
+      `<tr><td style="border:1px solid #cbd5e1;padding:6px 10px">${it.n || ''}</td><td style="border:1px solid #cbd5e1;padding:6px 10px">${esc(it.desc || '')}</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right">${it.cant}</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right">${S(it.precio)}</td><td style="border:1px solid #cbd5e1;padding:6px 10px;text-align:right">${S(it.total)}</td></tr>`
     ).join('');
-    filasHtml = items ? `<thead><tr><th>#</th><th>Producto</th><th class="n">Cant.</th><th class="n">P. Unit.</th><th class="n">Total</th></tr></thead><tbody>${items}</tbody>` : '';
+    tablaHtml = items ? `<thead><tr><th>#</th><th>Producto</th><th>Cant.</th><th>P. Unit.</th><th>Total</th></tr></thead><tbody>${items}</tbody>` : '';
   } else {
-    filasHtml = `<tbody>${filasHtml}</tbody>`;
+    tablaHtml = `<tbody>${tablaHtml}</tbody>`;
   }
-  hojas.innerHTML = filasHtml
-    ? `<div class="tabla" style="width:100%;max-width:1040px;align-self:flex-start"><table>${filasHtml}</table></div>`
-    : '<p style="color:#cbd5e1;padding:20px">No se encontraron filas para mostrar.</p>';
+  const barra = archivoObj ? `<div style="display:flex;justify-content:flex-end;margin-bottom:10px;width:100%"><button id="bAbrirXlsx" class="p" style="cursor:pointer">Abrir Excel original</button></div>` : '';
+  hojas.innerHTML = tablaHtml
+    ? `${barra}<div style="width:100%;overflow:auto;background:#fff;border-radius:10px;padding:12px;border:1px solid #cbd5e1"><table style="border-collapse:collapse;width:100%;background:#fff;color:#0f172a">${tablaHtml}</table></div>`
+    : `${barra}<p style="color:#334155;padding:20px">No se encontraron filas para mostrar.</p>`;
+  const btn = $('#bAbrirXlsx');
+  if (btn && archivoObj) {
+    btn.onclick = () => {
+      const u = URL.createObjectURL(archivoObj);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = x.archivo;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(u), 2000);
+    };
+  }
 }
 // Orden y búsqueda de las listas; funcionan con cualquier año, mes y hospital elegidos
 const ORDENES = {

@@ -75,6 +75,59 @@ function limpiarNum(v) {
   return String(Math.round(n * 1e6) / 1e6);
 }
 
+function colIndex(ref) {
+  const m = (ref || '').match(/^([A-Z]+)/i);
+  if (!m) return -1;
+  let n = 0;
+  for (const ch of m[1].toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+export async function leerHojaXlsx(bytes) {
+  const mapa = await abrirZip(bytes);
+  const ssDoc = await xmlDe(mapa, 'xl/sharedStrings.xml');
+  const ss = ssDoc ? [...ssDoc.getElementsByTagName('si')].map(si =>
+    [...si.getElementsByTagName('t')].map(t => t.textContent || '').join('')
+  ) : [];
+  const fechasIdx = estilosFecha(await xmlDe(mapa, 'xl/styles.xml'));
+  const hojas = [...mapa.keys()]
+    .filter(k => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+
+  const filas = [];
+  let maxCols = 0;
+  for (const h of hojas) {
+    const doc = await xmlDe(mapa, h);
+    if (!doc) continue;
+    for (const row of doc.getElementsByTagName('row')) {
+      const celdas = [];
+      for (const c of row.getElementsByTagName('c')) {
+        const t = c.getAttribute('t') || '', s = c.getAttribute('s');
+        let val = '';
+        if (t === 'inlineStr') {
+          val = [...c.getElementsByTagName('t')].map(x => x.textContent || '').join('');
+        } else {
+          const vEl = c.getElementsByTagName('v')[0];
+          if (!vEl || vEl.textContent == null) continue;
+          const raw = vEl.textContent;
+          if (t === 's') val = ss[+raw] ?? '';
+          else if (t === 'str' || t === 'b' || t === 'e') val = raw;
+          else if (s !== null && fechasIdx.has(+s) && /^\d+(\.\d+)?$/.test(raw)) val = serialAFecha(+raw);
+          else val = limpiarNum(raw);
+        }
+        val = val.trim();
+        if (!val) continue;
+        const idx = colIndex(c.getAttribute('r'));
+        const pos = idx >= 0 ? idx : celdas.length;
+        celdas[pos] = val;
+        if (pos + 1 > maxCols) maxCols = pos + 1;
+      }
+      if (celdas.some(Boolean)) filas.push(celdas);
+    }
+  }
+  return { filas, maxCols };
+}
+
 export async function leerLineasXlsx(bytes) {
   const mapa = await abrirZip(bytes);
   const ssDoc = await xmlDe(mapa, 'xl/sharedStrings.xml');
