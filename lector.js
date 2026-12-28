@@ -77,7 +77,7 @@ function hospitalDeTexto(lineas) {
     if (/^(hospital|red (asistencial|prestacional|de salud)|instituto nacional)\b/i.test(s) && s.length < 90) return nombrePropio(s.replace(/\s*-\s*MINSA\b/i, ''));
   return '';
 }
-const hospitalDeArchivo = a => { const m = a.match(/^(\D.+?)\s*(?:\(\s*\d|\b\d{1,2}\s*,\s*\d{3}\b)/); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
+const hospitalDeArchivo = a => { const m = a.match(/^(\D.+?)\s*(?:\(\s*\d|\b\d{1,2}\s*,\s*\d{3}\b|\bO\s*\/?\s*C\s*\d)/i); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
 
 function aRomano(s) {
   const m = { I: 1, V: 5, X: 10, L: 50 };
@@ -169,7 +169,7 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
 
 // Propone la cotización que más se parece a una orden; la persona siempre confirma.
 export function sugerir(orden, cotizaciones) {
-  const pal = s => new Set(claveHospital(s).split(' ').filter(p => p.length > 2 && !['HOSPITAL', 'RED', 'ASISTENCIAL', 'REGIONAL', 'APOYO'].includes(p)));
+  const pal = s => new Set(claveHospital(s).split(' ').filter(p => p.length > 2 && !['HOSPITAL', 'HOSP', 'RED', 'ASISTENCIAL', 'PRESTACIONAL', 'REGIONAL', 'APOYO', 'INST', 'INSTITUTO', 'ESSALUD', 'SALUD'].includes(p)));
   const po = pal(orden.hospital), cerca = (a, b) => Math.abs(a - b) < 0.05;
   return cotizaciones.map(c => {
     let p = 0; const por = [];
