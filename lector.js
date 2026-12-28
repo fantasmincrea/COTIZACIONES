@@ -167,16 +167,21 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
   return { archivo, fechaSegura: segura, numero: m ? m[1].replace(/^0+(?=\d)/, '') : '', fecha, hospital, total, items, avisos };
 }
 
-// Propone la cotización que más se parece a una orden; la persona siempre confirma.
+// Propone la cotización que más se parece a una orden; si la coincidencia es clara, app.js la enlaza sola.
 export function sugerir(orden, cotizaciones) {
   const pal = s => new Set(claveHospital(s).split(' ').filter(p => p.length > 2 && !['HOSPITAL', 'HOSP', 'RED', 'ASISTENCIAL', 'PRESTACIONAL', 'REGIONAL', 'APOYO', 'INST', 'INSTITUTO', 'ESSALUD', 'SALUD'].includes(p)));
   const po = pal(orden.hospital), cerca = (a, b) => Math.abs(a - b) < 0.05;
+  const totalUnico = orden.total ? cotizaciones.filter(c => cerca(orden.total, c.total)).length === 1 : false;
   return cotizaciones.map(c => {
     let p = 0; const por = [];
     const pc = pal(c.hospital), comunes = [...po].filter(x => pc.has(x)).length;
     if (comunes && comunes >= Math.min(po.size, pc.size)) { p += 3; por.push('mismo hospital'); }
+    else if (comunes) { p += 2; por.push('hospital parecido'); }
     else if (po.size && pc.size) p -= 3;
-    if (orden.total && cerca(orden.total, c.total)) { p += 4; por.push('mismo monto'); }
+    if (orden.total && cerca(orden.total, c.total)) {
+      p += 4; por.push('mismo monto');
+      if (totalUnico) p += 1;
+    }
     else if (orden.total && c.items.some(i => cerca(i.total, orden.total))) { p += 3; por.push('monto igual al de un producto'); }
     const iguales = orden.items.filter(o => c.items.some(i => cerca(i.precio, o.precio) && o.cant <= i.cant)).length;
     if (iguales) { p += 1; por.push('precios iguales'); }

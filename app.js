@@ -1,5 +1,5 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=17';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=18';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=3';
 import { buscarFecha } from './fechas.js?v=13';
 import { prepararVisor, verPDF } from './visor.js?v=13';
@@ -52,6 +52,20 @@ async function guardar() {
   catch { decir('No se pudo guardar en este navegador. Revisa que no estés en modo incógnito.'); }
 }
 function decir(t) { const e = $('#estado'); e.textContent = t; e.hidden = !t; }
+function autoRelacionar() {
+  if (lectura) return false;
+  const vig = calcular().vigentes;
+  let cambioAlgo = false;
+  for (const o of ords()) {
+    if (o.cotId || o.desvinculada) continue;
+    const s = sugerir(o, vig)[0];
+    if (s && s.p >= 6) {
+      o.cotId = s.c.id;
+      cambioAlgo = true;
+    }
+  }
+  return cambioAlgo;
+}
 
 // --- Cálculos ---
 // Lo que ya no está en la carpeta o se marcó como "no contar" se conserva, pero no se muestra ni se suma
@@ -462,6 +476,7 @@ async function revisarCarpeta() {
       if (i % 10 === 9) await cambio();
     }
     ultima = new Date();
+    if (autoRelacionar()) movio = true;
     if (nuevos || cambiados || movio) await cambio();
     const malos = [...fallidos.keys()].filter(r => rutas.has(r));
     if (leerlos.length) decir([nuevos && `${nuevos} ${nuevos > 1 ? 'archivos nuevos' : 'archivo nuevo'}.`, cambiados && `${cambiados} ${cambiados > 1 ? 'actualizados' : 'actualizado'}.`, malos.length && `No se pudieron leer: ${malos.join(', ')}.`].filter(Boolean).join(' '));
@@ -603,8 +618,8 @@ document.addEventListener('click', async e => {
   else if (t.editar) editar(cot(t.editar) || oc(t.editar), cot(t.editar) ? 'cot' : 'oc');
   else if (t.ok) { (cot(t.ok) || oc(t.ok)).avisos = []; await cambio(); }
   else if (t.usar) { cot(t.usar).preferida = Date.now(); await cambio(); }
-  else if (t.rel) { oc(t.rel).cotId = t.cot; await cambio(); }
-  else if (t.soltar) { delete oc(t.soltar).cotId; await cambio(); }
+  else if (t.rel) { const o = oc(t.rel); o.cotId = t.cot; delete o.desvinculada; await cambio(); }
+  else if (t.soltar) { const o = oc(t.soltar); delete o.cotId; o.desvinculada = true; await cambio(); }
   else if (t.buscar) elegirCot(oc(t.buscar));
 });
 $('#vista').addEventListener('change', e => {
@@ -638,6 +653,7 @@ if (clave()) {
 addEventListener('hashchange', () => location.reload());
 if (!lectura) navigator.storage?.persist?.();
 prepararVisor(pdfjs);
+if (autoRelacionar()) await guardar();
 pintar();
 (async function vigilar() { await revisar(); setTimeout(vigilar, 15000); })();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) revisar(); });
