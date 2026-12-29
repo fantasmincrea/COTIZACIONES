@@ -126,14 +126,47 @@ const enMes = x => enAnio(x) && (mes === 'todos' || (x.fecha || '').slice(5, 7) 
 const periodo = () => mes === 'todos' ? (anio === 'todos' ? 'todos los años' : anio || 'sin fecha') : MES[+mes - 1].toLowerCase() + (anio === 'todos' ? ' de todos los años' : ' ' + anio);
 const montoOC = (k, c) => suma(k.ganado.get(c.id) || [], x => x.monto);
 
+const NOM_CORTO_EMP = {
+  'utilitarios medicos': 'Utilitarios Médicos',
+  'sanex peruana': 'Sanex Peruana',
+  'saenz': 'Sáenz'
+};
+const nombreCortoEmp = e => NOM_CORTO_EMP[claveEmpresa(e)] || e || 'Sin empresa';
+function listaEmpresas() {
+  const m = new Map(EMPRESAS.map(e => [claveEmpresa(e), e]));
+  for (const x of [...cots(), ...ords()]) if (x.empresa && !m.has(claveEmpresa(x.empresa))) m.set(claveEmpresa(x.empresa), x.empresa);
+  return [...m].map(([id, nombre], i) => ({ id, nombre, corto: nombreCortoEmp(nombre), cls: `e${i % 6}` }));
+}
+function infoEmp(e) {
+  const id = claveEmpresa(e);
+  if (!id) return { id: '', nombre: 'Sin empresa', corto: 'Sin empresa', cls: 'ex' };
+  return listaEmpresas().find(x => x.id === id) || { id, nombre: e, corto: nombreCortoEmp(e), cls: 'ex' };
+}
+function desgloseEmp(k, lista) {
+  const m = new Map();
+  for (const c of lista) {
+    const e = infoEmp(c.empresa);
+    let r = m.get(e.id);
+    if (!r) m.set(e.id, r = { ...e, n: 0, cot: 0, gan: 0 });
+    r.n++; r.cot += c.total || 0; r.gan += montoOC(k, c);
+  }
+  const orden = new Map(listaEmpresas().map((e, i) => [e.id, i]));
+  return [...m.values()].sort((a, b) => (orden.get(a.id) ?? 99) - (orden.get(b.id) ?? 99));
+}
+const leyendaEmp = (k, lista) => {
+  const presentes = new Set(lista.map(c => claveEmpresa(c.empresa)));
+  const btns = listaEmpresas().map(e => `<button type="button" class="leg-emp${presentes.has(e.id) ? '' : ' vacia'}" data-emp="${esc(e.id)}" title="Filtrar por ${esc(e.nombre)}"><i class="${e.cls}"></i>${esc(e.corto)}</button>`).join('');
+  return `${btns}<span><i class="g"></i>Ganado</span>`;
+};
+
 function agrupar(k, lista, clave, nombre) {
   const g = new Map();
   for (const c of lista) {
     const id = clave(c); let r = g.get(id);
-    if (!r) g.set(id, r = { id, nombre: nombre(c), n: 0, cot: 0, fav: 0, gan: 0 });
-    r.n++; r.cot += c.total || 0; if (k.ganado.has(c.id)) r.fav++; r.gan += montoOC(k, c);
+    if (!r) g.set(id, r = { id, nombre: nombre(c), n: 0, cot: 0, fav: 0, gan: 0, lista: [] });
+    r.n++; r.cot += c.total || 0; if (k.ganado.has(c.id)) r.fav++; r.gan += montoOC(k, c); r.lista.push(c);
   }
-  return [...g.values()];
+  return [...g.values()].map(r => ({ ...r, porEmp: desgloseEmp(k, r.lista) }));
 }
 
 // --- Vistas ---
@@ -143,13 +176,33 @@ const VALOR = { nombre: f => f.nombre, n: f => f.n, cot: f => f.cot, fav: f => f
 function tablaGrupo(filas, titulo, accion) {
   if (columnaG) filas = [...filas].sort((a, b) => { const v = VALOR[columnaG], x = accion === 'hosp' || columnaG !== 'nombre' ? v(a) : a.id, y = accion === 'hosp' || columnaG !== 'nombre' ? v(b) : b.id; return (typeof x === 'string' ? x.localeCompare(y, 'es') : x - y) * (sube ? 1 : -1); });
   const th = (c, t, n) => `<th${n ? ' class="n"' : ''}${columnaG === c ? ` aria-sort="${sube ? 'ascending' : 'descending'}"` : ''}><button data-columna="${c}" title="Ordenar">${t}</button></th>`;
-  const max = Math.max(1, ...filas.map(f => Math.max(f.cot, f.gan))), t = f => suma(filas, f);
-  return `<div class="tabla grupo"><table><thead><tr>${th('nombre', titulo)}${th('n', 'Cotizaciones', 1)}${th('cot', 'Cotizado', 1)}${th('fav', 'Favorables', 1)}${th('gan', 'Ganado', 1)}${th('ef', 'Efectividad', 1)}<th>Ganado sobre cotizado</th></tr></thead><tbody>` +
-    filas.map(f => `<tr><td><button class="t" data-${accion}="${esc(f.id)}">${esc(f.nombre)}</button></td><td class="n">${f.n}</td><td class="n">${S(f.cot)}</td>${tdN(f.fav, f.fav)}${tdN(f.gan, S(f.gan))}${tdN(f.gan, pct(f.gan, f.cot))}
-    <td class="colbarra"><div class="pista" data-w="${f.cot / max * 100}" title="${esc(f.nombre)}: ganado ${S(f.gan)} de ${S(f.cot)}"><i data-w="${f.cot ? Math.min(100, f.gan / f.cot * 100) : 0}"></i></div></td></tr>`).join('') +
+  const max = Math.max(1, ...filas.map(f => Math.max(f.cot, f.gan))), t = f => suma(filas, f), multi = empresa === 'todas';
+  const barra = f => {
+    if (!multi) { const ec = infoEmp(empresa).cls; return `<div class="pista ${ec}" data-w="${f.cot / max * 100}" title="${esc(f.nombre)}: ganado ${S(f.gan)} de ${S(f.cot)}"><i data-w="${f.cot ? Math.min(100, f.gan / f.cot * 100) : 0}"></i></div>`; }
+    const tip = `${f.nombre}: ${f.porEmp.map(e => `${e.corto} ${S(e.cot)}`).join(' · ')} | Ganado ${S(f.gan)}`;
+    const segs = f.porEmp.filter(e => e.cot > 0).map(e => `<i class="seg-h ${e.cls}" data-w="${f.cot ? e.cot / f.cot * 100 : 0}"></i>`).join('');
+    return `<div class="pista apilada" data-w="${f.cot / max * 100}" title="${esc(tip)}">${segs}</div>` + (f.gan ? `<div class="pista-gan" data-w="${f.cot / max * 100}" title="${esc(f.nombre)}: ganado ${S(f.gan)}"><i data-w="${f.cot ? Math.min(100, f.gan / f.cot * 100) : 0}"></i></div>` : '');
+  };
+  const subEmp = f => multi && f.porEmp.length > 1 ? `<span class="mini emp-desglose">${f.porEmp.map(e => `<span><i class="dot ${e.cls}"></i>${esc(e.corto)} ${S(e.cot)}</span>`).join('')}</span>` : '';
+  return `<div class="tabla grupo"><table><thead><tr>${th('nombre', titulo)}${th('n', 'Cotizaciones', 1)}${th('cot', 'Cotizado', 1)}${th('fav', 'Favorables', 1)}${th('gan', 'Ganado', 1)}${th('ef', 'Efectividad', 1)}<th>${multi ? 'Por empresa y ganado' : 'Ganado sobre cotizado'}</th></tr></thead><tbody>` +
+    filas.map(f => `<tr><td><button class="t" data-${accion}="${esc(f.id)}">${esc(f.nombre)}</button>${subEmp(f)}</td><td class="n">${f.n}</td><td class="n">${S(f.cot)}</td>${tdN(f.fav, f.fav)}${tdN(f.gan, S(f.gan))}${tdN(f.gan, pct(f.gan, f.cot))}
+    <td class="colbarra">${barra(f)}</td></tr>`).join('') +
     `</tbody><tfoot><tr><td>Total general</td><td class="n">${t(f => f.n)}</td><td class="n">${S(t(f => f.cot))}</td><td class="n">${t(f => f.fav)}</td><td class="n">${S(t(f => f.gan))}</td><td class="n">${pct(t(f => f.gan), t(f => f.cot))}</td><td></td></tr></tfoot></table></div>`;
 }
 const zona = (tipo, txt, sub) => `<div class="soltar" data-zona="${tipo}"><p><strong>${txt}</strong></p><p class="mini">${sub}</p><button class="p" data-elegir="${tipo}">Elegir archivos PDF o Excel</button></div>`;
+
+function resumenEmpresas(k) {
+  if (empresa !== 'todas') return '';
+  const emps = listaEmpresas(), enHospSinEmp = x => hosp === 'todos' || claveHospital(x.hospital) === hosp;
+  const rows = emps.map(e => {
+    const vig = k.vigentes.filter(c => claveEmpresa(c.empresa) === e.id && enHospSinEmp(c) && enMes(c));
+    const oc = ords().filter(o => claveEmpresa(o.empresa) === e.id && enHospSinEmp(o) && enMes(o));
+    return { ...e, nCot: vig.length, cot: suma(vig, c => c.total), gan: suma(vig, c => montoOC(k, c)), nOC: oc.length, ocTot: suma(oc, o => o.total) };
+  });
+  const totCot = suma(rows, r => r.cot), totOC = suma(rows, r => r.ocTot), baseRep = totCot || totOC;
+  const reparto = baseRep ? `<div class="emp-reparto" aria-label="${totCot ? 'Participación de cotizado por empresa' : 'Participación de órdenes por empresa'}">${rows.map(r => { const v = totCot ? r.cot : r.ocTot; return v > 0 ? `<i class="${r.cls}" data-w="${v / baseRep * 100}" title="${esc(r.nombre)}: ${S(v)} (${pct(v, baseRep)})"></i>` : ''; }).join('')}</div>` : '';
+  return `<section class="emp-panel" aria-label="Resumen por empresa"><div class="emp-cab"><h2>Por empresa: ${esc(periodo())}</h2><span class="mini">Toca una empresa para ver solo sus datos</span></div>${reparto}<div class="emp-cards">${rows.map(r => `<button type="button" class="emp-card ${r.cls}" data-emp="${esc(r.id)}" title="Ver solo ${esc(r.nombre)}"><span class="emp-tit"><i class="dot ${r.cls}"></i><strong>${esc(r.nombre)}</strong></span><span class="emp-met"><span><small>Cotizado (${r.nCot})</small><b>${S(r.cot)}</b></span><span><small>Órdenes (${r.nOC})</small><b>${S(r.ocTot)}</b></span><span><small>Ganado</small><b class="${r.gan ? 'gana' : 'cero'}">${S(r.gan)}</b></span></span></button>`).join('')}</div></section>`;
+}
 
 function verResumen(k) {
   const dHosp = k.vigentes.filter(enHosp), sel = dHosp.filter(enMes);
@@ -159,12 +212,13 @@ function verResumen(k) {
   const boton = (d, v, t, a) => `<button data-${d}="${v}" aria-pressed="${a}">${t}</button>`;
   // Las tablas por año muestran siempre todos los años, así que ahí no hace falta elegir uno
   const porAnio = tabla === 'anio' || tabla === 'hospAnio';
-  let h = `<div class="mando"><div class="estados" role="group" aria-label="Tabla">${Object.entries(TABLAS).map(([v, t]) => boton('tabla', v, t, tabla === v)).join('')}</div>${porAnio ? '' : `<label class="elige">Año <select id="anioTabla">${opcionesAnio()}</select></label>`}</div>`;
+  let h = resumenEmpresas(k) + `<div class="mando"><div class="estados" role="group" aria-label="Tabla">${Object.entries(TABLAS).map(([v, t]) => boton('tabla', v, t, tabla === v)).join('')}</div>${porAnio ? '' : `<label class="elige">Año <select id="anioTabla">${opcionesAnio()}</select></label>`}</div>`;
   const solo = l => mes === 'todos' ? l : l.filter(c => c.fecha.slice(5, 7) === mes), nomHosp = c => c.hospital || 'Sin hospital', porMonto = (a, b) => b.cot - a.cot;
   const enTabla = { hosp: sel, mes: dHosp.filter(enAnio), anio: solo(dHosp), hospAnio: solo(dHosp), hospMes: dHosp.filter(enAnio) }[tabla];
   const deAnio = anio === 'todos' ? 'todos los años' : anio || 'sin fecha', deMes = mes === 'todos' ? '' : `, solo ${MES[+mes - 1].toLowerCase()}`;
   const esMatriz = tabla === 'hospAnio' || tabla === 'hospMes';
-  h += `<div class="cabtabla"><h2>${TABLAS[tabla]}: ${{ hosp: periodo(), mes: deAnio, anio: 'todos los años' + deMes, hospAnio: 'todos los años' + deMes, hospMes: deAnio }[tabla]}</h2>${!enTabla.length ? '' : esMatriz ? '<p class="leyenda">Montos cotizados en S/, sin céntimos <span class="gana">En verde, lo ganado</span></p>' : '<p class="leyenda"><span><i></i>Cotizado</span><span><i class="g"></i>Ganado</span></p>'}</div>`;
+  const leyendaT = esMatriz ? '<p class="leyenda">Montos cotizados en S/, sin céntimos <span class="gana">En verde, lo ganado</span></p>' : `<p class="leyenda">${empresa === 'todas' ? leyendaEmp(k, enTabla) : `<span><i class="${infoEmp(empresa).cls}"></i>${esc(nombreCortoEmp(empresa))}</span><span><i class="g"></i>Ganado</span>`}</p>`;
+  h += `<div class="cabtabla"><h2>${TABLAS[tabla]}: ${{ hosp: periodo(), mes: deAnio, anio: 'todos los años' + deMes, hospAnio: 'todos los años' + deMes, hospMes: deAnio }[tabla]}</h2>${!enTabla.length ? '' : leyendaT}</div>`;
   if (!enTabla.length) h += '<p class="nada">No hay cotizaciones en este periodo.</p>';
   else if (esMatriz) {
     const pos = tabla === 'hospAnio' ? [0, 4] : [5, 7], cols = tabla === 'hospMes' ? MES.map((m, i) => [String(i + 1).padStart(2, '0'), m.slice(0, 3)]) : [...new Set(enTabla.map(c => c.fecha.slice(0, 4)))].sort().map(a => [a, a || 'Sin fecha']);
@@ -187,7 +241,7 @@ function matriz(k, lista, cols, clave) {
     const id = claveHospital(c.hospital); if (!g.has(id)) g.set(id, { id, nombre: c.hospital || 'Sin hospital', l: [] });
     g.get(id).l.push(c);
   }
-  const td = l => { const c = suma(l, c => c.total), w = suma(l, c => montoOC(k, c)); return `<td class="n"${l.length ? ` title="${plural(l.length, 'cotización', 'cotizaciones')}: ${S(c)}, ganado ${S(w)}"` : ''}>${l.length ? E(c) + (w ? `<span class="mini gana">${E(w)}</span>` : '') : ''}</td>`; };
+  const td = l => { const c = suma(l, c => c.total), w = suma(l, c => montoOC(k, c)), ems = empresa === 'todas' ? desgloseEmp(k, l) : []; const detEmp = ems.length > 1 ? ' · ' + ems.map(e => `${e.corto}: ${S(e.cot)}`).join(', ') : ''; return `<td class="n"${l.length ? ` title="${esc(plural(l.length, 'cotización', 'cotizaciones') + ': ' + S(c) + ', ganado ' + S(w) + detEmp)}"` : ''}>${l.length ? E(c) + (w ? `<span class="mini gana">${E(w)}</span>` : '') : ''}</td>`; };
   const fila = l => cols.map(([v]) => td(l.filter(c => clave(c) === v))).join('') + td(l);
   return `<div class="tabla matriz${cols.length > 8 ? ' ancha' : ''}"><table><thead><tr><th>Hospital</th>${cols.map(([, t]) => `<th class="n">${t}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>${[...g.values()].sort((a, b) => suma(b.l, c => c.total) - suma(a.l, c => c.total)).map(f => `<tr><td><button class="t" data-hosp="${esc(f.id)}">${esc(f.nombre)}</button></td>${fila(f.l)}</tr>`).join('')}</tbody><tfoot><tr><td>Total general</td>${fila(lista)}</tr></tfoot></table></div>`;
 }
@@ -196,15 +250,24 @@ function matriz(k, lista, cols, clave) {
 const chip = (t, c = '') => `<span class="chip ${c}">${t}</span>`;
 const plural = (n, u, v) => `${n} ${n === 1 ? u : v}`;
 // Gráfico de la portada: años, y al tocar un año, sus meses. Al tocar un mes se filtra todo
-const corto = n => n >= 1e6 ? (n / 1e6).toFixed(2) + ' M' : n >= 1e3 ? Math.round(n / 1e3) + ' mil' : n ? String(Math.round(n)) : '';
+const corto = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : n ? String(Math.round(n)) : '';
 function grafico(k) {
-  const l = k.vigentes.filter(c => enHosp(c) && enAnio(c) && c.fecha), porMes = anio !== 'todos';
+  const l = k.vigentes.filter(c => enHosp(c) && enAnio(c) && c.fecha), porMes = anio !== 'todos', multi = empresa === 'todas';
   if (!l.length) return '';
   const as = l.map(c => +c.fecha.slice(0, 4)), min = Math.min(...as), cl = porMes ? MES.map((m, i) => [String(i + 1).padStart(2, '0'), m.slice(0, 3), m]) : Array.from({ length: Math.max(...as) - min + 1 }, (_, i) => [String(min + i), String(min + i), String(min + i)]);
-  const d = cl.map(([id, t, largo]) => { const x = l.filter(c => (porMes ? c.fecha.slice(5, 7) : c.fecha.slice(0, 4)) === id); return { id, t, largo, n: x.length, cot: suma(x, c => c.total), gan: suma(x, c => montoOC(k, c)) }; }), max = Math.max(1, ...d.map(x => Math.max(x.cot, x.gan)));
-  return `<div class="grafico"><div class="gcab"><span>${porMes ? 'Cotizado por mes en ' + anio : 'Cotizado por año'}</span>${porMes ? '<button data-barra="todos">Ver todos los años</button>' : ''}<span class="leyenda"><span><i></i>Cotizado</span><span><i class="g"></i>Ganado</span></span></div>
+  const d = cl.map(([id, t, largo]) => { const x = l.filter(c => (porMes ? c.fecha.slice(5, 7) : c.fecha.slice(0, 4)) === id); return { id, t, largo, n: x.length, cot: suma(x, c => c.total), gan: suma(x, c => montoOC(k, c)), porEmp: desgloseEmp(k, x) }; }), max = Math.max(1, ...d.map(x => Math.max(x.cot, x.gan)));
+  const ley = multi ? leyendaEmp(k, l) : `<span><i class="${infoEmp(empresa).cls}"></i>${esc(nombreCortoEmp(empresa))}</span><span><i class="g"></i>Ganado</span>`;
+  const barraCol = x => {
+    if (!multi) return `<i class="${infoEmp(empresa).cls}" data-h="${x.cot / max * 100}"></i>${x.gan ? `<i class="g" data-h="${x.gan / max * 100}"></i>` : ''}`;
+    const segs = x.porEmp.filter(e => e.cot > 0).map(e => `<i class="seg ${e.cls}" data-h="${x.cot ? e.cot / x.cot * 100 : 0}"></i>`).join('');
+    return `${segs ? `<span class="stack" data-h="${x.cot / max * 100}">${segs}</span>` : ''}${x.gan ? `<i class="g" data-h="${x.gan / max * 100}"></i>` : ''}`;
+  };
+  const globo = x => multi
+    ? `<b>${x.largo}</b>${x.porEmp.map(e => `<span class="gl-emp"><i class="dot ${e.cls}"></i>${esc(e.corto)}: ${S(e.cot)} (${e.n})</span>`).join('')}Total ${S(x.cot)}<br>Ganado ${S(x.gan)}`
+    : `<b>${x.largo}</b>${plural(x.n, 'cotización', 'cotizaciones')}<br>Cotizado ${S(x.cot)}<br>Ganado ${S(x.gan)}`;
+  return `<div class="grafico"><div class="gcab"><span>${porMes ? 'Cotizado por mes en ' + anio : 'Cotizado por año'}</span>${porMes ? '<button data-barra="todos">Ver todos los años</button>' : ''}<span class="leyenda">${ley}</span></div>
     <div class="barras">${d.map(x => `<button data-barra="${x.id}"${x.n ? '' : ' disabled'} class="${porMes && mes !== 'todos' && mes !== x.id ? 'apagada' : ''}" aria-label="${x.largo}: ${plural(x.n, 'cotización', 'cotizaciones')}, ${S(x.cot)} cotizado, ${S(x.gan)} ganado"${porMes ? ` aria-pressed="${mes === x.id}"` : ''}>
-      <span class="globo"><b>${x.largo}</b>${plural(x.n, 'cotización', 'cotizaciones')}<br>Cotizado ${S(x.cot)}<br>Ganado ${S(x.gan)}</span><span class="valor">${corto(x.cot)}</span><span class="col"><i data-h="${x.cot / max * 100}"></i>${x.gan ? `<i class="g" data-h="${x.gan / max * 100}"></i>` : ''}</span><span class="pieb">${x.t}</span></button>`).join('')}</div></div>`;
+      <span class="globo">${globo(x)}</span><span class="valor">${corto(x.cot)}</span><span class="col">${barraCol(x)}</span><span class="pieb">${x.t}</span></button>`).join('')}</div></div>`;
 }
 let portadaAntes = '';
 function verPortada(k) {
@@ -288,7 +351,16 @@ const thL = (t, a, b, n) => `<th${n ? ' class="n"' : ''}${orden === a || orden =
 const herramientas = l => `<div class="acciones filtros"><label>Ordenar por <select id="orden">${Object.entries(ORDENES).map(([v, [t]]) => `<option value="${v}"${v === orden ? ' selected' : ''}>${t}</option>`).join('')}</select></label><label>Buscar <input id="busca" type="search" placeholder="Número, hospital o monto" value="${esc(busca)}"></label><span class="mini">${l.length} en la lista, por ${S(suma(l, x => x.total))}</span></div>`;
 const estados = (l, botones) => `<div class="mando"><div class="estados" role="group" aria-label="Estado">${l.map(([id, t, n]) => `<button data-est="${id}" aria-pressed="${est === id}">${t} <b>${n}</b></button>`).join('')}</div><div class="acciones">${botones}</div></div>`;
 
-const chipEmp = x => x.empresa ? `<span class="chip emp">${esc(x.empresa)}</span>` : '';
+const chipEmp = x => {
+  if (!x.empresa) return '';
+  const i = infoEmp(x.empresa);
+  return `<span class="chip emp ${i.cls}">${esc(i.nombre)}</span>`;
+};
+const chipEmpCorto = x => {
+  if (!x.empresa) return '<span class="cero">–</span>';
+  const i = infoEmp(x.empresa);
+  return `<span class="chip emp ${i.cls}">${esc(i.corto)}</span>`;
+};
 const botonVer = x => x.pdf || (x.ruta && carpeta && permiso) ? `<button class="t" data-ver="${x.id}">${(x.pdf || x.pdfRuta || !esXlsx(x.archivo)) ? 'Ver PDF' : 'Ver Excel'}</button>` : '';
 function verCotizaciones(k) {
   const base = cots().filter(c => k.esVigente(c) && enHosp(c) && enMes(c)), es = { todas: () => true, si: c => k.ganado.has(c.id), no: c => !k.ganado.has(c.id), revisar: c => c.avisos.length > 0 };
@@ -350,6 +422,7 @@ function verProductos(k) {
   const hayFiltro = !!(busca.trim() || pDesde || pHasta || anio !== 'todos' || mes !== 'todos' || hosp !== 'todos' || empresa !== 'todas');
   const tope = hayFiltro ? filas : filas.slice(0, 200);
   const listaProds = [...nombresProd].sort((a, b) => a.localeCompare(b, 'es'));
+  const selEmp = op('todas', 'Todas', empresa) + listaEmpresas().map(e => op(e.id, e.nombre, empresa)).join('');
   const selAnio = opcionesAnio();
   const selMes = op('todos', 'Todos', mes) + MES.map((m, i) => op(String(i + 1).padStart(2, '0'), m, mes)).join('');
   const selOrden = Object.entries(ORDENES_PRECIOS).map(([v, [t]]) => `<option value="${v}"${v === pOrden ? ' selected' : ''}>${t}</option>`).join('');
@@ -360,12 +433,24 @@ function verProductos(k) {
       const minP = Math.min(...precios), maxP = Math.max(...precios);
       const promP = precios.reduce((a, b) => a + b, 0) / precios.length;
       const ult = [...filas].sort((a, b) => (b.c.fecha || '').localeCompare(a.c.fecha || ''))[0];
-      stats = `<div class="resumen-precios"><span>Mínimo: <b>${S(minP)}</b></span><span>Promedio: <b>${S(promP)}</b></span><span>Máximo: <b>${S(maxP)}</b></span><span>Último: <b>${S(ult.it.precio)}</b> <small>(${fechaCorta(ult.c.fecha)})</small></span></div>`;
+      const porE = new Map();
+      for (const x of filas) {
+        const p = Number(x.it.precio) || 0;
+        if (p <= 0) continue;
+        const ie = infoEmp(x.c.empresa);
+        if (!porE.has(ie.id)) porE.set(ie.id, { ...ie, ps: [], ult: x });
+        const g = porE.get(ie.id);
+        g.ps.push(p);
+        if ((x.c.fecha || '').localeCompare(g.ult.c.fecha || '') > 0) g.ult = x;
+      }
+      const compEmp = porE.size ? `<div class="precios-emp">${[...porE.values()].map(g => `<button type="button" class="leg-emp ${empresa === g.id ? 'activa' : ''}" data-emp="${esc(g.id)}" title="Filtrar por ${esc(g.nombre)}"><i class="${g.cls}"></i>${esc(g.corto)}: <b>${S(Math.min(...g.ps))}${Math.min(...g.ps) !== Math.max(...g.ps) ? ' – ' + S(Math.max(...g.ps)) : ''}</b> <small>(últ. ${S(g.ult.it.precio)})</small></button>`).join('')}</div>` : '';
+      stats = `<div class="resumen-precios"><span>Mínimo: <b>${S(minP)}</b></span><span>Promedio: <b>${S(promP)}</b></span><span>Máximo: <b>${S(maxP)}</b></span><span>Último: <b>${S(ult.it.precio)}</b> <small>(${fechaCorta(ult.c.fecha)})</small></span>${compEmp}</div>`;
     }
   }
   return `<div class="acciones filtros filtros-precios">` +
     `<label>Producto <input id="busca" type="search" list="listaProductos" placeholder="Ej. guante, jeringa, hospital..." value="${esc(busca)}"></label>` +
     `<datalist id="listaProductos">${listaProds.map(p => `<option value="${esc(p)}">`).join('')}</datalist>` +
+    `<label>Empresa <select id="pEmpresa">${selEmp}</select></label>` +
     `<label>Año <select id="pAnio">${selAnio}</select></label>` +
     `<label>Mes <select id="pMes">${selMes}</select></label>` +
     `<label>Desde <input id="pDesde" type="date" value="${esc(pDesde)}"></label>` +
@@ -374,7 +459,7 @@ function verProductos(k) {
     (hayFiltro ? `<button type="button" class="t" data-a="limpiarPrecios">Limpiar filtros</button>` : '') +
     `<span class="mini">${filas.length} ${filas.length === 1 ? 'registro' : 'registros'}${!hayFiltro && filas.length > 200 ? ' (mostrando los 200 más recientes)' : ''}</span></div>` +
     stats +
-    (tope.length ? `<div class="tabla lista"><table><thead><tr><th>Producto</th><th>Fecha</th><th>Hospital</th><th class="n">Precio unit.</th><th class="n">Cant.</th><th>Cotización</th><th></th></tr></thead><tbody>${tope.map(({ c, it, fav }) => `<tr><td><button type="button" class="t" data-prod="${esc(it.desc || '')}" title="Ver todos los precios de este producto">${esc(it.desc || 'Sin descripción')}</button></td><td>${fechaCorta(c.fecha)}</td><td>${esc(c.hospital || 'Sin hospital')}</td><td class="n"><b>${S(it.precio)}</b></td><td class="n">${it.cant}</td><td>${esc(c.numero || 'Sin número')} ${fav ? chip('Favorable', 'si') : ''}</td><td class="acc">${botonVer(c)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="nada">${hayFiltro ? 'Ningún producto coincide con esos filtros.' : 'No hay productos leídos en este periodo.'}</p>`);
+    (tope.length ? `<div class="tabla lista"><table><thead><tr><th>Producto</th><th>Fecha</th><th>Empresa</th><th>Hospital</th><th class="n">Precio unit.</th><th class="n">Cant.</th><th>Cotización</th><th></th></tr></thead><tbody>${tope.map(({ c, it, fav }) => `<tr><td><button type="button" class="t" data-prod="${esc(it.desc || '')}" title="Ver todos los precios de este producto">${esc(it.desc || 'Sin descripción')}</button></td><td>${fechaCorta(c.fecha)}</td><td>${chipEmpCorto(c)}</td><td>${esc(c.hospital || 'Sin hospital')}</td><td class="n"><b>${S(it.precio)}</b></td><td class="n">${it.cant}</td><td>${esc(c.numero || 'Sin número')} ${fav ? chip('Favorable', 'si') : ''}</td><td class="acc">${botonVer(c)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="nada">${hayFiltro ? 'Ningún producto coincide con esos filtros.' : 'No hay productos leídos en este periodo.'}</p>`);
 }
 
 const hora = f => f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
@@ -704,6 +789,7 @@ document.addEventListener('click', async e => {
   else if (t.barra) { if (t.barra === 'todos') { anio = mes = 'todos'; } else if (t.barra.length === 4) { anio = t.barra; mes = 'todos'; } else mes = mes === t.barra ? 'todos' : t.barra; pintar(); document.querySelector(`[data-barra="${t.barra}"]`)?.focus({ preventScroll: true }); }
   else if ('veranio' in t) { anio = t.veranio; mes = 'todos'; tabla = 'mes'; pintar(); }
   else if (t.est) { est = t.est; pintar(); }
+  else if ('emp' in t) { empresa = t.emp === empresa ? 'todas' : t.emp; pintar(); }
   else if (t.elegir) $(t.elegir === 'cot' ? '#archivosCot' : '#archivosOC').click();
   else if (t.a) acciones[t.a]();
   else if ('hosp' in t) { hosp = t.hosp; cambiarVista('cotizaciones'); }
@@ -720,6 +806,7 @@ document.addEventListener('click', async e => {
 $('#vista').addEventListener('change', e => {
   if (e.target.id === 'anioTabla') { anio = e.target.value; pintar(); $('#anioTabla')?.focus({ preventScroll: true }); }
   if (e.target.id === 'orden') { orden = e.target.value; pintar(); $('#orden').focus({ preventScroll: true }); }
+  if (e.target.id === 'pEmpresa') { empresa = e.target.value; pintar(); $('#pEmpresa')?.focus({ preventScroll: true }); }
   if (e.target.id === 'pAnio') { anio = e.target.value; if (anio === '') mes = 'todos'; pintar(); $('#pAnio')?.focus({ preventScroll: true }); }
   if (e.target.id === 'pMes') { mes = e.target.value; pintar(); $('#pMes')?.focus({ preventScroll: true }); }
   if (e.target.id === 'pDesde') { pDesde = e.target.value; pintar(); $('#pDesde')?.focus({ preventScroll: true }); }
