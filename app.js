@@ -1,5 +1,5 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=20';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=21';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
 import { buscarFecha } from './fechas.js?v=14';
 import { prepararVisor, verPDF } from './visor.js?v=13';
@@ -54,17 +54,16 @@ async function guardar() {
 function decir(t) { const e = $('#estado'); e.textContent = t; e.hidden = !t; }
 function autoRelacionar() {
   if (lectura) return false;
-  const k = calcular(), vig = k.vigentes;
-  let cambioAlgo = false;
-  for (const o of ords()) {
-    if ((o.cotId && k.porId.has(o.cotId)) || o.desvinculada) continue;
-    const lista = sugerir(o, vig), s = lista[0], s2 = lista[1];
-    if (s && s.p >= 6 && (!s2 || s2.p < s.p)) {
-      o.cotId = s.c.id;
-      cambioAlgo = true;
-    }
+  const k = calcular();
+  const yaVinculada = o => o.desvinculada || k.estaRelacionada(o);
+  const nuevas = relacionarOrdenes(ords(), k.vigentes, yaVinculada, k.actual);
+  if (!nuevas.length) return false;
+  for (const a of nuevas) {
+    a.orden.cotId = a.cotId;
+    if (a.cots?.length) a.orden.cots = a.cots;
+    else delete a.orden.cots;
   }
-  return cambioAlgo;
+  return true;
 }
 
 // --- Cálculos ---
@@ -80,20 +79,34 @@ function calcular() {
     const a = vig.get(grupo(c)), x = peso(c), y = a && peso(a), i = a ? x.findIndex((v, k) => v !== y[k]) : 0;
     if (!a || (i >= 0 && x[i] > y[i])) vig.set(grupo(c), c);
   }
+  const actual = id => { const c = porId.get(id); return c && vig.get(grupo(c)); };
+  const enlaces = o => {
+    if (Array.isArray(o.cots) && o.cots.length) {
+      const res = [];
+      for (const r of o.cots) {
+        const v = actual(r.cotId);
+        if (v) res.push({ c: v, monto: Number(r.monto) || 0 });
+      }
+      return res;
+    }
+    const v = actual(o.cotId);
+    return v ? [{ c: v, monto: o.total || 0 }] : [];
+  };
   const ganado = new Map();
   for (const o of ords()) {
-    const c = porId.get(o.cotId); if (!c) continue;
-    const v = vig.get(grupo(c)); if (!ganado.has(v.id)) ganado.set(v.id, []);
-    ganado.get(v.id).push(o);
+    for (const { c: v, monto } of enlaces(o)) {
+      if (!ganado.has(v.id)) ganado.set(v.id, []);
+      ganado.get(v.id).push({ o, monto });
+    }
   }
   return { vigentes: [...vig.values()], porId, ganado,
-    esVigente: c => vig.get(grupo(c)) === c, actual: id => { const c = porId.get(id); return c && vig.get(grupo(c)); } };
+    esVigente: c => vig.get(grupo(c)) === c, actual, enlaces, estaRelacionada: o => enlaces(o).length > 0 };
 }
 const enHosp = x => hosp === 'todos' || claveHospital(x.hospital) === hosp;
 const enAnio = x => anio === 'todos' || (x.fecha || '').slice(0, 4) === anio;
 const enMes = x => enAnio(x) && (mes === 'todos' || (x.fecha || '').slice(5, 7) === mes);
 const periodo = () => mes === 'todos' ? (anio === 'todos' ? 'todos los años' : anio || 'sin fecha') : MES[+mes - 1].toLowerCase() + (anio === 'todos' ? ' de todos los años' : ' ' + anio);
-const montoOC = (k, c) => suma(k.ganado.get(c.id) || [], o => o.total);
+const montoOC = (k, c) => suma(k.ganado.get(c.id) || [], x => x.monto);
 
 function agrupar(k, lista, clave, nombre) {
   const g = new Map();
@@ -143,7 +156,7 @@ function verResumen(k) {
       : agrupar(k, enTabla, c => c.fecha.slice(0, 4), c => c.fecha.slice(0, 4) || 'Sin fecha').sort((a, b) => b.id.localeCompare(a.id));
     h += tablaGrupo(filas, { hosp: 'Hospital', mes: 'Mes', anio: 'Año' }[tabla], { hosp: 'hosp', mes: 'mes', anio: 'veranio' }[tabla]);
   }
-  const sinRel = ords().filter(o => !k.porId.has(o.cotId)).length, rev = k.vigentes.filter(c => c.avisos.length).length;
+  const sinRel = ords().filter(o => !k.estaRelacionada(o)).length, rev = k.vigentes.filter(c => c.avisos.length).length;
   if (sinRel) h += `<p class="nota">${sinRel} ${sinRel > 1 ? 'órdenes de compra no están relacionadas' : 'orden de compra no está relacionada'} con una cotización y no se cuentan como ganadas. <button class="t" data-vista="ordenes">Relacionar</button></p>`;
   if (rev) h += `<p class="nota">${rev} ${rev > 1 ? 'cotizaciones tienen' : 'cotización tiene'} datos por revisar. <button class="t" data-vista="cotizaciones">Revisar</button></p>`;
   return h + '<p class="mini pie">Lo ganado se cuenta en el mes de la cotización. <button class="t" data-a="imprimir">Imprimir esta tabla</button></p>';
@@ -269,14 +282,18 @@ function verCotizaciones(k) {
 }
 
 function verOrdenes(k) {
-  const base = ords().filter(o => enHosp(o) && enMes(o)), es = { todas: () => true, si: o => k.porId.has(o.cotId), no: o => !k.porId.has(o.cotId), revisar: o => o.avisos.length > 0 };
+  const base = ords().filter(o => enHosp(o) && enMes(o)), es = { todas: () => true, si: o => k.estaRelacionada(o), no: o => !k.estaRelacionada(o), revisar: o => o.avisos.length > 0 };
   const l = ordenar(base.filter(es[est]).filter(halla));
   const fuera = ords().length - base.length;
   return estados([['todas', 'Todas'], ['si', 'Relacionadas'], ['no', 'Sin relacionar'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length]), '<button data-a="nuevaOC">Agregar a mano</button>') + herramientas(l) + (fuera ? `<p class="mini">Hay ${fuera} más fuera del año, mes u hospital elegido.</p>` : '') +
     (l.length ? `<div class="tabla lista"><table><thead><tr>${thL('Orden', 'numero', 'numero')}${thL('Fecha', 'nueva', 'antigua')}${thL('Hospital', 'hospital', 'hospital')}${thL('Total', 'mayor', 'menor', 1)}<th>Cotización</th><th></th></tr></thead><tbody>${l.map(o => {
-      const c = k.actual(o.cotId); let rel;
-      if (c) rel = `${chip('Relacionada', 'si')} ${esc(c.numero || 'Sin número')} · ${esc(c.hospital)}<span class="mini">${fechaCorta(c.fecha)} · ${S(c.total)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
-      else {
+      const rels = k.enlaces(o); let rel;
+      if (rels.length === 1) {
+        const c = rels[0].c;
+        rel = `${chip('Relacionada', 'si')} ${esc(c.numero || 'Sin número')} · ${esc(c.hospital)}<span class="mini">${fechaCorta(c.fecha)} · ${S(c.total)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
+      } else if (rels.length > 1) {
+        rel = `${chip(`Relacionada (${rels.length})`, 'si')} ${rels.map(r => `${esc(r.c.numero || 'Sin número')} (${S(r.monto)})`).join(' + ')}<span class="mini">${esc(rels[0].c.hospital)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
+      } else {
         const s = lectura ? null : sugerir(o, k.vigentes)[0];
         rel = (s && s.p >= 5 ? `Sugerida: ${esc(s.c.numero)} · ${esc(s.c.hospital)}<span class="mini">${S(s.c.total)} · ${esc(s.por.join(', '))}</span><button class="t" data-rel="${o.id}" data-cot="${s.c.id}">Confirmar</button>` : chip('Sin relacionar', 'ojo')) + `<button class="t" data-buscar="${o.id}">Elegir cotización</button>`;
       }
@@ -456,14 +473,14 @@ async function revisarCarpeta() {
       if (!f) continue;
       const pdfEsperado = esXlsx(f.name) ? '_pdfs/' + ruta.replace(/\.xlsx$/i, '.pdf') : '';
       const pdfRuta = pdfEsperado && pdfsOcultos.has(pdfEsperado) ? pdfEsperado : '';
-      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 16, ...(pdfRuta ? { pdfRuta } : {}) };
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 17, ...(pdfRuta ? { pdfRuta } : {}) };
       let x = porRuta.get(ruta);
       // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
       if (!x) {
         x = todo().find(x => !x.ruta && x.huella === datos.huella) || todo().find(x => x.ruta && !rutas.has(x.ruta) && x.peso === f.size && x.fechaArchivo === f.lastModified);
         if (x) { Object.assign(x, datos, { archivo: f.name }); movio = true; }
       }
-      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 16) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
+      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 17) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
       const marca = f.size + '|' + f.lastModified, fallo = fallidos.get(ruta);
       if (fallo?.marca === marca && fallo.n >= 3) continue;
       leerlos.push({ f, x, datos, marca });
@@ -539,6 +556,7 @@ function elegirCot(o) {
     if (d.returnValue === 'ok' && sel.value) {
       const ord = alDia(o);
       ord.cotId = sel.value;
+      delete ord.cots;
       delete ord.desvinculada;
       await cambio();
     }
@@ -574,7 +592,7 @@ function excel() {
   const pMes = agrupar(k, v, c => c.fecha.slice(0, 7), c => c.fecha).sort((a, b) => a.id.localeCompare(b.id)), anios = pAnio.map(a => a.id);
   const cot = suma(v, c => c.total), gan = suma(v, c => montoOC(k, c)), fav = v.filter(c => k.ganado.has(c.id)).length, oc = ords(), num = x => /^\d+$/.test(x) && x.length < 15 ? celda(+x, 'numero') : celda(x);
   const hojas = [{ nombre: 'Resumen', anchos: [34, 15, 20, 13, 20, 13], filas: [...titulo('Resumen de cotizaciones y órdenes de compra', `Todos los años y hospitales. Generado el ${hoy.toLocaleDateString('es-PE')} a las ${hora(hoy)}`),
-    [celda('Total cotizado'), celda(cot, 'claveM')], [celda('Total ganado con orden de compra'), celda(gan, 'claveM')], [celda('Efectividad del monto'), celda(cot ? gan / cot : 0, 'claveP', 'IF(B4=0,0,B5/B4)')], [celda('Cotizaciones'), celda(v.length, 'clave')], [celda('Cotizaciones favorables'), celda(fav, 'clave')], [celda('Órdenes de compra recibidas'), celda(oc.length, 'clave')], [celda('Órdenes sin relacionar'), celda(oc.filter(o => !k.porId.has(o.cotId)).length, 'clave')], [],
+    [celda('Total cotizado'), celda(cot, 'claveM')], [celda('Total ganado con orden de compra'), celda(gan, 'claveM')], [celda('Efectividad del monto'), celda(cot ? gan / cot : 0, 'claveP', 'IF(B4=0,0,B5/B4)')], [celda('Cotizaciones'), celda(v.length, 'clave')], [celda('Cotizaciones favorables'), celda(fav, 'clave')], [celda('Órdenes de compra recibidas'), celda(oc.length, 'clave')], [celda('Órdenes sin relacionar'), celda(oc.filter(o => !k.estaRelacionada(o)).length, 'clave')], [],
     ...grupoXL(pAnio, ['Año'], x => [num(x.nombre)], 12)] }];
   hojas[0].anchos[1] = 24;
   hojas.push({ nombre: 'Por hospital', congelar: 4, primera: true, filtro: `A4:F${4 + pHosp.length}`, anchos: [44, 14, 20, 13, 20, 13], filas: [...titulo('Por hospital', 'Todos los años, de mayor a menor monto cotizado'), ...grupoXL(pHosp, ['Hospital'], x => [celda(x.nombre)], 4)] });
@@ -583,11 +601,11 @@ function excel() {
   for (const a of anios.filter(Boolean)) hojas.push({ nombre: a, congelar: 4, primera: true, anchos: [44, ...MES.map(() => 17), 19], filas: [...titulo(`Año ${a}: hospital por mes`, 'Monto cotizado en S/'), ...cruce(v.filter(c => anioDe(c) === a), MES.map((m, i) => [String(i + 1).padStart(2, '0'), m]), c => c.fecha.slice(5, 7))] });
   const lc = cots().sort((a, b) => a.fecha.localeCompare(b.fecha)), fc = 4 + lc.length, partes = f => [num(nomA(f.slice(0, 4))), celda(f ? MES[+f.slice(5, 7) - 1] : '')];
   hojas.push({ nombre: 'Cotizaciones', congelar: 4, filtro: lc.length ? `A4:J${fc}` : '', anchos: [11, 14, 14, 14, 42, 19, 18, 19, 24, 62], filas: [...titulo('Todas las cotizaciones', 'Las versiones anteriores aparecen, pero no se suman en ningún total'), [...['Año', 'Mes', 'Fecha', 'Número', 'Hospital'].map(c => celda(c, H)), celda('Cotizado', N), celda('Estado', H), celda('Ganado', N), celda('Órdenes de compra', H), celda('Archivo', H)],
-    ...lc.map(c => { const e = k.esVigente(c); return [...partes(c.fecha), dia(c.fecha), celda(c.numero || 'Sin número'), celda(nomH(c)), celda(c.total || 0, 'monto'), celda(!e ? 'Versión anterior' : k.ganado.has(c.id) ? 'Favorable' : 'Sin orden'), celda(e ? montoOC(k, c) : 0, 'monto'), celda(e ? (k.ganado.get(c.id) || []).map(o => o.numero).join(' / ') : ''), celda(c.archivo)]; }),
+    ...lc.map(c => { const e = k.esVigente(c); return [...partes(c.fecha), dia(c.fecha), celda(c.numero || 'Sin número'), celda(nomH(c)), celda(c.total || 0, 'monto'), celda(!e ? 'Versión anterior' : k.ganado.has(c.id) ? 'Favorable' : 'Sin orden'), celda(e ? montoOC(k, c) : 0, 'monto'), celda(e ? [...new Set((k.ganado.get(c.id) || []).map(x => x.o.numero))].join(' / ') : ''), celda(c.archivo)]; }),
     [celda('Total general', 'total'), ...Array(4).fill(celda('', 'total')), celda(cot, 'totalM', lc.length ? `SUMIF(G5:G${fc},"<>Versión anterior",F5:F${fc})` : ''), celda('', 'total'), celda(gan, 'totalM', lc.length ? `SUM(H5:H${fc})` : ''), celda('', 'total'), celda('', 'total')]] });
   const lo = [...oc].sort((a, b) => a.fecha.localeCompare(b.fecha)), fo = 4 + lo.length;
   hojas.push({ nombre: 'Órdenes de compra', congelar: 4, filtro: lo.length ? `A4:I${fo}` : '', anchos: [11, 14, 14, 16, 46, 19, 18, 22, 52], filas: [...titulo('Todas las órdenes de compra', 'El año y el mes son los de la fecha escrita en la orden'), [...['Año', 'Mes', 'Fecha', 'Orden', 'Hospital'].map(c => celda(c, H)), celda('Total', N), celda('Estado', H), celda('Cotización', H), celda('Archivo', H)],
-    ...lo.map(o => { const c = k.actual(o.cotId); return [...partes(o.fecha), dia(o.fecha), celda(o.numero || 'Sin número'), celda(nomH(o)), celda(o.total || 0, 'monto'), celda(c ? 'Relacionada' : 'Sin relacionar'), celda(c ? c.numero || 'Sin número' : ''), celda(o.archivo)]; }),
+    ...lo.map(o => { const rels = k.enlaces(o); return [...partes(o.fecha), dia(o.fecha), celda(o.numero || 'Sin número'), celda(nomH(o)), celda(o.total || 0, 'monto'), celda(rels.length ? 'Relacionada' : 'Sin relacionar'), celda(rels.map(r => r.c.numero || 'Sin número').join(' / ')), celda(o.archivo)]; }),
     [celda('Total general', 'total'), ...Array(4).fill(celda('', 'total')), celda(suma(lo, o => o.total), 'totalM', lo.length ? `SUM(F5:F${fo})` : ''), ...Array(3).fill(celda('', 'total'))]] });
   const f = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`;
   bajar(crearExcel(hojas), `Excel maestro de cotizaciones ${f}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -630,8 +648,8 @@ document.addEventListener('click', async e => {
   else if (t.editar) editar(cot(t.editar) || oc(t.editar), cot(t.editar) ? 'cot' : 'oc');
   else if (t.ok) { (cot(t.ok) || oc(t.ok)).avisos = []; await cambio(); }
   else if (t.usar) { cot(t.usar).preferida = Date.now(); await cambio(); }
-  else if (t.rel) { const o = oc(t.rel); o.cotId = t.cot; delete o.desvinculada; await cambio(); }
-  else if (t.soltar) { const o = oc(t.soltar); delete o.cotId; o.desvinculada = true; await cambio(); }
+  else if (t.rel) { const o = oc(t.rel); o.cotId = t.cot; delete o.cots; delete o.desvinculada; await cambio(); }
+  else if (t.soltar) { const o = oc(t.soltar); delete o.cotId; delete o.cots; o.desvinculada = true; await cambio(); }
   else if (t.buscar) elegirCot(oc(t.buscar));
 });
 $('#vista').addEventListener('change', e => {
