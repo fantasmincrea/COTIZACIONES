@@ -2,7 +2,10 @@
 import { buscarFecha } from './fechas.js?v=14';
 export const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
-  .replace(/\b(DE|DEL|LA|EL|NACIONAL|MINSA)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  .replace(/\b(?:ESSALUD\s+)?RED\s+(?:ASISTENCIAL|PRESTACIONAL)\b/g, 'ESSALUD')
+  .replace(/\bHOSP\b/g, 'HOSPITAL').replace(/\bINST\b/g, 'INSTITUTO')
+  .replace(/\b(DE|DEL|LA|EL|NACIONAL|MINSA)\b/g, ' ').replace(/\s+/g, ' ').trim()
+  .replace(/^(REBAGLIATI|ALMENARA|SABOGAL)$/, 'ESSALUD $1');
 const redondo = n => Math.round(n * 100) / 100;
 
 export async function leerLineas(pdfjs, data) {
@@ -29,23 +32,41 @@ function numero(s) {
   const t = s.replace(/^S\/\.?\s*/i, '').trim();
   return /^(\d{1,3}(,\d{3})+|\d+)(\.\d*)?$/.test(t) ? Number(t.replace(/,/g, '')) : null;
 }
-const esMonto = (s, excel = false) => excel ? numero(s) !== null : /\d\.\d{2}$/.test(s.trim());
+const esMonto = (s, excel = false) => excel ? numero(s) !== null : /\d\.\d{2,3}$/.test(s.trim());
+const expandirLinea = l => l.flatMap(s => /^\s*(?:S\/\.?\s*)?\d[\d,.]*(?:\s+(?:S\/\.?\s*)?\d[\d,.]*)+\s*$/i.test(s) ? s.trim().split(/\s+/) : [s]);
 
 function buscarProductos(lineas, excel = false) {
   const items = [];
-  for (const l of lineas) {
+  for (let idx = 0; idx < lineas.length; idx++) {
+    const l = expandirLinea(lineas[idx]);
     const nums = l.map((s, i) => ({ i, s, v: numero(s) })).filter(n => n.v !== null);
-    if (nums.length < 3) continue;
-    let total = null, precio = null, cant = null;
-    for (let j = nums.length - 1; j >= 2; j--) {
-      const tj = nums[j], pj = nums[j - 1];
-      if (!tj.v || !pj.v) continue;
-      if (!excel && !esMonto(tj.s)) continue;
-      const cq = nums.slice(0, j - 1).reverse().find(q => q.v > 0 && Math.abs(q.v * pj.v - tj.v) <= Math.max(excel ? 0.05 : 0.02, q.v * (excel ? 0.001 : 0.00051)));
-      if (cq) { total = tj; precio = pj; cant = cq; break; }
+    let total = null, precio = null, cant = null, desc = '';
+    if (nums.length >= 3) {
+      for (let j = nums.length - 1; j >= 2; j--) {
+        const tj = nums[j], pj = nums[j - 1];
+        if (!tj.v || !pj.v) continue;
+        if (!excel && !esMonto(tj.s)) continue;
+        const cq = nums.slice(0, j - 1).reverse().find(q => q.v > 0 && Math.abs(q.v * pj.v - tj.v) <= Math.max(excel ? 0.05 : 0.02, q.v * (excel ? 0.001 : 0.00051)));
+        if (cq) { total = tj; precio = pj; cant = cq; break; }
+      }
+      if (cant) desc = l.slice(0, cant.i).filter(s => numero(s) === null && s.length > 4).sort((a, b) => b.length - a.length)[0] || '';
+    } else if (!excel && nums.length >= 2 && !/\b(sub\s*total|total|igv|mora)\b/i.test(l.join(' '))) {
+      // EsSalud SAP separa Material/Denominación, Cantidad/UM y Precio/MontoTotal en 2 o 3 filas seguidas
+      const tj = nums[nums.length - 1], pj = nums[nums.length - 2];
+      if (tj.v && pj.v && esMonto(tj.s)) {
+        const tol = Math.max(0.02, (tj.v / pj.v) * 0.00051);
+        const prev = lineas.slice(Math.max(0, idx - 3), idx);
+        for (let k = prev.length - 1; k >= 0 && !cant; k--) {
+          const cq = expandirLinea(prev[k]).map((s, i) => ({ i, s, v: numero(s) })).find(q => q.v !== null && q.v > 0 && Math.abs(q.v * pj.v - tj.v) <= tol);
+          if (cq) { total = tj; precio = pj; cant = cq; }
+        }
+        if (cant) {
+          const textos = prev.concat([l]).flat().filter(s => numero(s) === null && s.length > 4 && !/^(material|denominaci[oó]n|precio\s+unitario|montototal|cant\.?|marca|modelo|presentaci[oó]n)\b/i.test(s.trim()));
+          desc = textos.sort((a, b) => b.length - a.length)[0] || '';
+        }
+      }
     }
     if (!cant) continue;
-    const desc = l.slice(0, cant.i).filter(s => numero(s) === null && s.length > 4).sort((a, b) => b.length - a.length)[0] || '';
     items.push({ n: numero(l[0]) || 0, desc, cant: cant.v, precio: precio.v, total: total.v });
   }
   return items;
@@ -181,27 +202,48 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
 
 // Propone la cotización que más se parece a una orden; si la coincidencia es clara, app.js la enlaza sola.
 export function sugerir(orden, cotizaciones) {
-  const stop = new Set(['HOSPITAL', 'HOSP', 'RED', 'ASISTENCIAL', 'PRESTACIONAL', 'REGIONAL', 'APOYO', 'INST', 'INSTITUTO', 'ESSALUD', 'SALUD', 'DOCENTE', 'MADRE', 'NINO', 'CLINICA', 'SANIDAD']);
+  const stop = new Set(['HOSPITAL', 'HOSP', 'RED', 'ASISTENCIAL', 'PRESTACIONAL', 'REGIONAL', 'APOYO', 'INST', 'INSTITUTO', 'ESSALUD', 'SALUD', 'DOCENTE', 'MADRE', 'NINO', 'CLINICA', 'SANIDAD', 'GERESA', 'DIRESA', 'DIRIS']);
+  const tipoEnt = s => {
+    const t = sinTildes(s || '').toUpperCase();
+    if (/\b(ESSALUD|RED\s+(?:ASISTENCIAL|PRESTACIONAL)|REBAGLIATI|ALMENARA|SABOGAL)\b/.test(t)) return 'essalud';
+    if (/\b(GERESA|DIRESA|DIRIS)\b/.test(t)) return 'diris';
+    if (/\b(HOSP(?:ITAL)?|INSTITUTO|CLINICA|SANIDAD)\b/.test(t)) return 'hosp';
+    return '';
+  };
   const pal = s => new Set(claveHospital(s).split(' ').filter(p => p.length > 2 && !stop.has(p)));
   const palProd = s => new Set(sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter(p => p.length > 3));
-  const po = pal(orden.hospital), cerca = (a, b) => Math.abs(a - b) < 0.05;
-  const totalUnico = orden.total ? cotizaciones.filter(c => cerca(orden.total, c.total)).length === 1 : false;
+  const po = pal(orden.hospital), tipoO = tipoEnt(orden.hospital);
+  const cercaTotal = (a, b) => Math.abs(a - b) < 0.05;
+  const cercaPrecio = (a, b) => Math.abs(a - b) <= 0.005;
+  const totalUnico = orden.total ? cotizaciones.filter(c => cercaTotal(orden.total, c.total)).length === 1 : false;
+  const esMismoHosp = c => {
+    const tipoC = tipoEnt(c.hospital);
+    if (tipoO && tipoC && tipoO !== tipoC) return false;
+    const pc = pal(c.hospital), comunes = [...po].filter(x => pc.has(x)).length;
+    return comunes > 0 && comunes >= Math.min(po.size, pc.size);
+  };
+  const cotsMismoHosp = cotizaciones.filter(esMismoHosp).length;
   return cotizaciones.map(c => {
     let p = 0; const por = [];
-    const pc = pal(c.hospital), comunes = [...po].filter(x => pc.has(x)).length;
-    const mismoHosp = comunes > 0 && comunes >= Math.min(po.size, pc.size);
+    const tipoC = tipoEnt(c.hospital), distintaEnt = Boolean(tipoO && tipoC && tipoO !== tipoC);
+    const pc = pal(c.hospital), comunes = distintaEnt ? 0 : [...po].filter(x => pc.has(x)).length;
+    const mismoHosp = !distintaEnt && comunes > 0 && comunes >= Math.min(po.size, pc.size);
     if (mismoHosp) { p += 3; por.push('mismo hospital'); }
     else if (comunes) { p += 2; por.push('hospital parecido'); }
-    else if (po.size && pc.size) p -= 3;
+    else if (distintaEnt || (po.size && pc.size)) p -= 3;
 
-    const mismoTotal = Boolean(orden.total && cerca(orden.total, c.total));
+    const mismoTotal = Boolean(orden.total && cercaTotal(orden.total, c.total));
     const esParcial = Boolean(orden.total && c.total && orden.total < c.total - 0.05);
-    const itemIgualTotal = Boolean(orden.total && c.items.some(i => cerca(i.total, orden.total)));
+    const itemIgualTotal = Boolean(orden.total && c.items.some(i => cercaTotal(i.total, orden.total)));
     const iguales = orden.items.filter(o => c.items.some(i => {
-      if (cerca(i.precio, o.precio) && o.cant <= i.cant) return true;
+      if (cercaPrecio(i.precio, o.precio) && o.cant <= i.cant) return true;
       const poDesc = palProd(o.desc), piDesc = palProd(i.desc);
-      return [...poDesc].filter(x => piDesc.has(x)).length >= 2 && cerca(i.precio, o.precio);
+      return [...poDesc].filter(x => piDesc.has(x)).length >= 2 && cercaPrecio(i.precio, o.precio);
     })).length;
+    const cantIguales = orden.items.filter(o => o.cant > 0 && c.items.some(i => i.cant === o.cant && (() => {
+      const poDesc = palProd(o.desc), piDesc = palProd(i.desc);
+      return !poDesc.size || !piDesc.size || [...poDesc].filter(x => piDesc.has(x)).length >= Math.min(2, poDesc.size, piDesc.size);
+    })())).length;
     const descIguales = orden.items.filter(o => {
       const poDesc = palProd(o.desc);
       return poDesc.size > 0 && c.items.some(i => {
@@ -209,26 +251,27 @@ export function sugerir(orden, cotizaciones) {
         return [...poDesc].filter(x => piDesc.has(x)).length >= Math.min(2, poDesc.size, piDesc.size);
       });
     }).length;
+    const parcialFuerte = itemIgualTotal || iguales > 0 || cantIguales > 0 || (descIguales > 0 && cotsMismoHosp === 1);
 
     if (mismoTotal) {
       p += 4; por.push('mismo monto');
       if (totalUnico) p += 1;
-    } else if (esParcial && comunes > 0 && (iguales > 0 || descIguales > 0 || itemIgualTotal)) {
-      p += 2;
-      por.push(itemIgualTotal ? 'compra parcial (monto de un producto)' : iguales > 0 ? 'compra parcial (precios iguales)' : 'compra parcial (productos iguales)');
-      if (mismoHosp && p < 5) p = 5;
-    } else if (itemIgualTotal) {
+    } else if (esParcial && comunes > 0 && (parcialFuerte || descIguales > 0)) {
+      p += parcialFuerte ? 2 : 1;
+      por.push(itemIgualTotal ? 'compra parcial (monto de un producto)' : iguales > 0 ? 'compra parcial (precios iguales)' : cantIguales > 0 ? 'compra parcial (cantidad y producto)' : 'compra parcial (productos iguales)');
+      if (parcialFuerte && mismoHosp && p < 5) p = 5;
+    } else if (itemIgualTotal && !distintaEnt) {
       p += 3; por.push('monto igual al de un producto');
-    } else if (iguales) {
+    } else if (iguales && !distintaEnt) {
       p += 1; por.push('precios iguales');
     }
 
     if (orden.fecha && c.fecha) {
       const dias = (Date.parse(orden.fecha) - Date.parse(c.fecha)) / 864e5;
-      if (dias >= 0 && dias <= 180) { if (!esParcial || mismoTotal) p += 1; }
+      if (dias >= 0 && dias <= 180) { if (!esParcial || mismoTotal || (mismoHosp && parcialFuerte)) p += 1; }
       else if (dias < 0) p -= 2;
     }
-    if (esParcial && !mismoTotal && p >= 6) p = 5;
+    if (esParcial && !mismoTotal && !(mismoHosp && parcialFuerte) && p >= 6) p = 5;
     return { c, p, por };
   }).sort((a, b) => b.p - a.p);
 }
