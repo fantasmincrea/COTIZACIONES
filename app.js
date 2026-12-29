@@ -1,11 +1,11 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=21';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo } from './lector.js?v=22';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
-import { buscarFecha } from './fechas.js?v=14';
+import { buscarFecha } from './fechas.js?v=15';
 import { prepararVisor, verPDF } from './visor.js?v=13';
 import { crearExcel, celda, columna, dia } from './excel.js?v=13';
 import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=13';
-import { leerImagen } from './imagen.js?v=14';
+import { leerImagen } from './imagen.js?v=15';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -473,14 +473,14 @@ async function revisarCarpeta() {
       if (!f) continue;
       const pdfEsperado = esXlsx(f.name) ? '_pdfs/' + ruta.replace(/\.xlsx$/i, '.pdf') : '';
       const pdfRuta = pdfEsperado && pdfsOcultos.has(pdfEsperado) ? pdfEsperado : '';
-      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 17, ...(pdfRuta ? { pdfRuta } : {}) };
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 18, ...(pdfRuta ? { pdfRuta } : {}) };
       let x = porRuta.get(ruta);
       // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
       if (!x) {
         x = todo().find(x => !x.ruta && x.huella === datos.huella) || todo().find(x => x.ruta && !rutas.has(x.ruta) && x.peso === f.size && x.fechaArchivo === f.lastModified);
         if (x) { Object.assign(x, datos, { archivo: f.name }); movio = true; }
       }
-      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 17) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
+      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 18) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
       const marca = f.size + '|' + f.lastModified, fallo = fallidos.get(ruta);
       if (fallo?.marca === marca && fallo.n >= 3) continue;
       leerlos.push({ f, x, datos, marca });
