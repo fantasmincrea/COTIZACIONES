@@ -18,7 +18,7 @@ const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
 const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {} });
 
-let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', est = 'todas', orden = 'nueva', busca = '', tabla = 'hosp', columnaG = '', sube = false, ocupado = false;
+let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', est = 'todas', orden = 'nueva', busca = '', pDesde = '', pHasta = '', pOrden = 'nueva', tabla = 'hosp', columnaG = '', sube = false, ocupado = false;
 // En la vista compartida (link con clave) solo se mira: no se guarda ni se cambia nada
 let lectura = false, aviso0 = '';
 let carpeta = null, permiso = false, ultima = null;
@@ -301,11 +301,23 @@ function verOrdenes(k) {
     }).join('')}</tbody></table></div>` : `<p class="nada">No hay órdenes ${busca.trim() ? 'que coincidan con la búsqueda' : est === 'todas' ? 'en este periodo' : 'con este estado'}.</p>`);
 }
 
+const ORDENES_PRECIOS = {
+  nueva: ['Fecha: más reciente', (a, b) => (b.c.fecha || '').localeCompare(a.c.fecha || '') || (b.it.precio || 0) - (a.it.precio || 0)],
+  antigua: ['Fecha: más antigua', (a, b) => (a.c.fecha || '9').localeCompare(b.c.fecha || '9') || (a.it.precio || 0) - (b.it.precio || 0)],
+  menor: ['Precio: menor a mayor', (a, b) => (a.it.precio || 0) - (b.it.precio || 0) || (b.c.fecha || '').localeCompare(a.c.fecha || '')],
+  mayor: ['Precio: mayor a menor', (a, b) => (b.it.precio || 0) - (a.it.precio || 0) || (b.c.fecha || '').localeCompare(a.c.fecha || '')]
+};
+
 function verProductos(k) {
   if (lectura) return '<p class="nada">El buscador de precios por producto está disponible al abrir tu carpeta original en la PC.</p>';
   const q = sinTildes(busca).toUpperCase().trim().split(/\s+/).filter(Boolean);
+  const nombresProd = new Set();
   const filas = [];
-  for (const c of k.vigentes.filter(c => enHosp(c) && enMes(c))) {
+  for (const c of k.vigentes) {
+    for (const it of c.items || []) if (it.desc) nombresProd.add(it.desc.trim());
+    if (!enHosp(c) || !enMes(c)) continue;
+    if (pDesde && (!c.fecha || c.fecha < pDesde)) continue;
+    if (pHasta && (!c.fecha || c.fecha > pHasta)) continue;
     const fav = k.ganado.has(c.id);
     for (const it of c.items || []) {
       const txt = sinTildes(`${it.desc} ${c.hospital} ${c.numero}`).toUpperCase();
@@ -313,10 +325,35 @@ function verProductos(k) {
       filas.push({ c, it, fav });
     }
   }
-  filas.sort((a, b) => (b.c.fecha || '').localeCompare(a.c.fecha || '') || (b.it.precio || 0) - (a.it.precio || 0));
-  const tope = filas.slice(0, 200);
-  return `<div class="acciones filtros"><label>Buscar producto <input id="busca" type="search" placeholder="Nombre del producto, hospital o número" value="${esc(busca)}"></label><span class="mini">${filas.length} ${filas.length === 1 ? 'registro' : 'registros'}${filas.length > 200 ? ' (mostrando los 200 más recientes)' : ''}</span></div>` +
-    (tope.length ? `<div class="tabla lista"><table><thead><tr><th>Producto</th><th>Fecha</th><th>Hospital</th><th class="n">Precio unit.</th><th class="n">Cant.</th><th>Cotización</th><th></th></tr></thead><tbody>${tope.map(({ c, it, fav }) => `<tr><td><b>${esc(it.desc || 'Sin descripción')}</b></td><td>${fechaCorta(c.fecha)}</td><td>${esc(c.hospital || 'Sin hospital')}</td><td class="n"><b>${S(it.precio)}</b></td><td class="n">${it.cant}</td><td>${esc(c.numero || 'Sin número')} ${fav ? chip('Favorable', 'si') : ''}</td><td class="acc">${botonVer(c)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="nada">${busca.trim() ? 'Ningún producto coincide con esa búsqueda.' : 'No hay productos leídos en este periodo.'}</p>`);
+  filas.sort(ORDENES_PRECIOS[pOrden][1]);
+  const hayFiltro = !!(busca.trim() || pDesde || pHasta || anio !== 'todos' || mes !== 'todos' || hosp !== 'todos');
+  const tope = hayFiltro ? filas : filas.slice(0, 200);
+  const listaProds = [...nombresProd].sort((a, b) => a.localeCompare(b, 'es'));
+  const selAnio = opcionesAnio();
+  const selMes = op('todos', 'Todos', mes) + MES.map((m, i) => op(String(i + 1).padStart(2, '0'), m, mes)).join('');
+  const selOrden = Object.entries(ORDENES_PRECIOS).map(([v, [t]]) => `<option value="${v}"${v === pOrden ? ' selected' : ''}>${t}</option>`).join('');
+  let stats = '';
+  if (filas.length && busca.trim()) {
+    const precios = filas.map(x => Number(x.it.precio) || 0).filter(p => p > 0);
+    if (precios.length) {
+      const minP = Math.min(...precios), maxP = Math.max(...precios);
+      const promP = precios.reduce((a, b) => a + b, 0) / precios.length;
+      const ult = [...filas].sort((a, b) => (b.c.fecha || '').localeCompare(a.c.fecha || ''))[0];
+      stats = `<div class="resumen-precios"><span>Mínimo: <b>${S(minP)}</b></span><span>Promedio: <b>${S(promP)}</b></span><span>Máximo: <b>${S(maxP)}</b></span><span>Último: <b>${S(ult.it.precio)}</b> <small>(${fechaCorta(ult.c.fecha)})</small></span></div>`;
+    }
+  }
+  return `<div class="acciones filtros filtros-precios">` +
+    `<label>Producto <input id="busca" type="search" list="listaProductos" placeholder="Ej. guante, jeringa, hospital..." value="${esc(busca)}"></label>` +
+    `<datalist id="listaProductos">${listaProds.map(p => `<option value="${esc(p)}">`).join('')}</datalist>` +
+    `<label>Año <select id="pAnio">${selAnio}</select></label>` +
+    `<label>Mes <select id="pMes">${selMes}</select></label>` +
+    `<label>Desde <input id="pDesde" type="date" value="${esc(pDesde)}"></label>` +
+    `<label>Hasta <input id="pHasta" type="date" value="${esc(pHasta)}"></label>` +
+    `<label>Ordenar <select id="pOrden">${selOrden}</select></label>` +
+    (hayFiltro ? `<button type="button" class="t" data-a="limpiarPrecios">Limpiar filtros</button>` : '') +
+    `<span class="mini">${filas.length} ${filas.length === 1 ? 'registro' : 'registros'}${!hayFiltro && filas.length > 200 ? ' (mostrando los 200 más recientes)' : ''}</span></div>` +
+    stats +
+    (tope.length ? `<div class="tabla lista"><table><thead><tr><th>Producto</th><th>Fecha</th><th>Hospital</th><th class="n">Precio unit.</th><th class="n">Cant.</th><th>Cotización</th><th></th></tr></thead><tbody>${tope.map(({ c, it, fav }) => `<tr><td><button type="button" class="t" data-prod="${esc(it.desc || '')}" title="Ver todos los precios de este producto">${esc(it.desc || 'Sin descripción')}</button></td><td>${fechaCorta(c.fecha)}</td><td>${esc(c.hospital || 'Sin hospital')}</td><td class="n"><b>${S(it.precio)}</b></td><td class="n">${it.cant}</td><td>${esc(c.numero || 'Sin número')} ${fav ? chip('Favorable', 'si') : ''}</td><td class="acc">${botonVer(c)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="nada">${hayFiltro ? 'Ningún producto coincide con esos filtros.' : 'No hay productos leídos en este periodo.'}</p>`);
 }
 
 const hora = f => f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
@@ -612,6 +649,7 @@ function excel() {
 }
 const acciones = {
   limpiar: () => { anio = mes = hosp = 'todos'; pintar(); },
+  limpiarPrecios: () => { busca = pDesde = pHasta = ''; anio = mes = hosp = 'todos'; pOrden = 'nueva'; pintar(); },
   nuevaCot: () => editar(null, 'cot'), nuevaOC: () => editar(null, 'oc'), excel, imprimir: () => print(),
   conectar: async () => {
     if (ocupado) return decir('Espera a que termine la lectura actual.');
@@ -650,11 +688,17 @@ document.addEventListener('click', async e => {
   else if (t.usar) { cot(t.usar).preferida = Date.now(); await cambio(); }
   else if (t.rel) { const o = oc(t.rel); o.cotId = t.cot; delete o.cots; delete o.desvinculada; await cambio(); }
   else if (t.soltar) { const o = oc(t.soltar); delete o.cotId; delete o.cots; o.desvinculada = true; await cambio(); }
+  else if (t.prod !== undefined) { busca = t.prod; pintar(); }
   else if (t.buscar) elegirCot(oc(t.buscar));
 });
 $('#vista').addEventListener('change', e => {
   if (e.target.id === 'anioTabla') { anio = e.target.value; pintar(); $('#anioTabla')?.focus({ preventScroll: true }); }
-  if (e.target.id === 'orden') { orden = e.target.value; pintar(); $('#orden').focus({ preventScroll: true }); } });
+  if (e.target.id === 'orden') { orden = e.target.value; pintar(); $('#orden').focus({ preventScroll: true }); }
+  if (e.target.id === 'pAnio') { anio = e.target.value; if (anio === '') mes = 'todos'; pintar(); $('#pAnio')?.focus({ preventScroll: true }); }
+  if (e.target.id === 'pMes') { mes = e.target.value; pintar(); $('#pMes')?.focus({ preventScroll: true }); }
+  if (e.target.id === 'pDesde') { pDesde = e.target.value; pintar(); $('#pDesde')?.focus({ preventScroll: true }); }
+  if (e.target.id === 'pHasta') { pHasta = e.target.value; pintar(); $('#pHasta')?.focus({ preventScroll: true }); }
+  if (e.target.id === 'pOrden') { pOrden = e.target.value; pintar(); $('#pOrden')?.focus({ preventScroll: true }); } });
 $('#vista').addEventListener('input', e => { if (e.target.id === 'busca') { busca = e.target.value; pintar(); } });
 $('#anio').onchange = e => { anio = e.target.value; pintar(); };
 $('#mes').onchange = e => { mes = e.target.value; pintar(); };
