@@ -1,5 +1,5 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, EMPRESAS, claveEmpresa } from './lector.js?v=24';
+import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=24';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
 import { buscarFecha } from './fechas.js?v=15';
 import { prepararVisor, verPDF } from './visor.js?v=13';
@@ -520,7 +520,7 @@ function pintar() {
 const cambio = async () => { pintar(); await guardar(); };
 
 // --- Lectura de PDF ---
-async function leer(f, tipo, progreso) {
+async function leer(f, tipo, progreso, ruta = '') {
   const bytes = async () => new Uint8Array(await f.arrayBuffer());
   const excel = esXlsx(f.name);
   let lineas = excel ? await leerLineasXlsx(await bytes()) : await leerLineas(pdfjs, await bytes()), imagen = false;
@@ -528,9 +528,12 @@ async function leer(f, tipo, progreso) {
     decir(`${progreso} Es una hoja escaneada: tarda unos segundos.`);
     try { lineas = await leerImagen(pdfjs, await bytes()); imagen = true; } catch (e) { console.warn('No se pudo leer la imagen', e); }
   }
+  const tipoCarpeta = /^ordenes de compra\//i.test(ruta) ? 'oc' : /^cotizaciones\//i.test(ruta) ? 'cot' : '';
+  tipo = tipo || tipoCarpeta;
   const conocida = lineas.some(l => /cotizaci[oó]n/i.test(l.join(' ')));
-  const real = esOrden(lineas, f.name) ? 'oc' : conocida ? 'cot' : tipo || 'cot';
+  const real = tipoCarpeta === 'oc' ? 'oc' : esOrden(lineas, f.name) ? 'oc' : conocida ? 'cot' : tipo || 'cot';
   const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name, imagen, excel);
+  x.empresa = x.empresa || empresaDe('', ruta);
   // Si el texto no trae una fecha clara, puede estar dentro de una imagen de la hoja
   if (!excel && !x.fechaSegura && !imagen) {
     try { const g = buscarFecha(await leerImagen(pdfjs, await bytes()), f.name); if (g.segura) { x.avisos = x.avisos.filter(a => !/fecha/i.test(a)); x.fecha = g.fecha; if (real === 'cot') x.anio ||= g.fecha.slice(0, 4); if (g.aviso) x.avisos.push(g.aviso); } } catch (e) { console.warn(e); }
@@ -621,14 +624,14 @@ async function revisarCarpeta() {
       if (!f) continue;
       const pdfEsperado = esXlsx(f.name) ? '_pdfs/' + ruta.replace(/\.xlsx$/i, '.pdf') : '';
       const pdfRuta = pdfEsperado && pdfsOcultos.has(pdfEsperado) ? pdfEsperado : '';
-      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 20, ...(pdfRuta ? { pdfRuta } : {}) };
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 21, ...(pdfRuta ? { pdfRuta } : {}) };
       let x = porRuta.get(ruta);
       // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
       if (!x) {
         x = todo().find(x => !x.ruta && x.huella === datos.huella) || todo().find(x => x.ruta && !rutas.has(x.ruta) && x.peso === f.size && x.fechaArchivo === f.lastModified);
-        if (x) { Object.assign(x, datos, { archivo: f.name }); movio = true; }
+        if (x) { Object.assign(x, datos, { archivo: f.name }); if (!x.empresa) x.empresa = empresaDe('', ruta); movio = true; }
       }
-      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 20) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
+      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 21) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
       const marca = f.size + '|' + f.lastModified, fallo = fallidos.get(ruta);
       if (fallo?.marca === marca && fallo.n >= 3) continue;
       leerlos.push({ f, x, datos, marca });
@@ -636,7 +639,7 @@ async function revisarCarpeta() {
     for (const x of todo()) if (x.ruta && !rutas.has(x.ruta) && !x.fuera) { x.fuera = true; movio = true; }
     for (const [i, { f, x, datos, marca }] of leerlos.entries()) {
       const p = `Leyendo ${i + 1} de ${leerlos.length}: ${f.name}.`; decir(p);
-      try { anotar(await leer(f, null, p), x, datos); x ? cambiados++ : nuevos++; fallidos.delete(datos.ruta); }
+      try { anotar(await leer(f, null, p, datos.ruta), x, datos); x ? cambiados++ : nuevos++; fallidos.delete(datos.ruta); }
       catch { const a = fallidos.get(datos.ruta); fallidos.set(datos.ruta, { marca, n: a?.marca === marca ? a.n + 1 : 1 }); }
       if (i % 10 === 9) await cambio();
     }
