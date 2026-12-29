@@ -8,8 +8,8 @@ const cifrar = async b => { const iv = c.getRandomValues(new Uint8Array(12)); re
 const D = JSON.parse(fs.readFileSync(json, 'utf8')), docs = path.join(salida, 'docs'); let n = 0;
 fs.rmSync(docs, { recursive: true, force: true });
 const limpio = async x => {
-  const { id, numero, anio, fecha, hospital, total, avisos, archivo, version, preferida, alta, cotId, cots, ruta } = x,
-    r = { id, numero, anio, fecha, hospital, total, avisos, archivo, version, preferida, alta, cotId, ...(cots?.length ? { cots } : {}) };
+  const { id, numero, anio, fecha, hospital, empresa, total, avisos, archivo, version, preferida, alta, cotId, cots, ruta } = x,
+    r = { id, numero, anio, fecha, hospital, ...(empresa ? { empresa } : {}), total, avisos, archivo, version, preferida, alta, cotId, ...(cots?.length ? { cots } : {}) };
   if (conPdf === '--pdf' && ruta) { fs.mkdirSync(docs, { recursive: true }); fs.writeFileSync(path.join(docs, id + '.bin'), await cifrar(fs.readFileSync(path.join(pdfs, ruta)))); r.pdf = true; n++; }
   return r;
 };

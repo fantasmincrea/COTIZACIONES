@@ -6,6 +6,25 @@ export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-
   .replace(/\bHOSP\b/g, 'HOSPITAL').replace(/\bINST\b/g, 'INSTITUTO')
   .replace(/\b(DE|DEL|LA|EL|NACIONAL|MINSA)\b/g, ' ').replace(/\s+/g, ' ').trim()
   .replace(/^(REBAGLIATI|ALMENARA|SABOGAL)$/, 'ESSALUD $1');
+export const EMPRESAS = ['Utilitarios Médicos S.A.C.', 'Sanex Peruana S.A.C.', 'Sáenz'];
+export const claveEmpresa = s => {
+  const t = sinTildes(s || '').toLowerCase().trim();
+  if (!t) return '';
+  if (/utilitarios|utilmedic|20419385442/.test(t)) return 'utilitarios';
+  if (/sanex\s+peruana|20601014654|^sanex$/.test(t)) return 'sanex';
+  if (/\bsaenz\b/.test(t)) return 'saenz';
+  return t.replace(/[^a-z0-9]+/g, ' ').trim();
+};
+export const empresaDe = (texto, archivo = '') => {
+  const t = sinTildes(`${texto || ''}\n${archivo || ''}`).toLowerCase();
+  // Priorizar siempre el RUC del proveedor (evita confundir una marca como UTILMEDIC/SANEX con la razón social)
+  if (/20601014654/.test(t)) return 'Sanex Peruana S.A.C.';
+  if (/20419385442/.test(t)) return 'Utilitarios Médicos S.A.C.';
+  if (/sanex\s+peruana/.test(t)) return 'Sanex Peruana S.A.C.';
+  if (/utilitarios\s+medicos/.test(t)) return 'Utilitarios Médicos S.A.C.';
+  if (/\bsaenz\b/.test(sinTildes(archivo || '').toLowerCase()) || /(?:razon social|proveedor|senor\(es\)|senores|empresa)[^\n]{0,60}\bsaenz\b/.test(t)) return 'Sáenz';
+  return '';
+};
 const redondo = n => Math.round(n * 100) / 100;
 
 export async function leerLineas(pdfjs, data) {
@@ -263,7 +282,7 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
     if (!totalOk && !avisoTotal) porComprobar.push('total');
     if (porComprobar.length) avisos.push(`Leída de una imagen: comprueba ${unirLista(porComprobar)}`);
   }
-  return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, total, items, avisos, version: versionDeArchivo(archivo) };
+  return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, empresa: empresaDe(texto, archivo), total, items, avisos, version: versionDeArchivo(archivo) };
 }
 
 function hospitalDeUnidadEjecutora(lineas) {
@@ -348,7 +367,7 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
       if (porComprobar.length) avisos.push(`Leída de una imagen: comprueba ${unirLista(porComprobar)}`);
     }
   }
-  return { archivo, fechaSegura: segura, numero: num, ...(expediente ? { expediente } : {}), fecha, hospital, total, items, avisos };
+  return { archivo, fechaSegura: segura, numero: num, ...(expediente ? { expediente } : {}), fecha, hospital, empresa: empresaDe(texto, archivo), total, items, avisos };
 }
 
 const PROD_STOP = new Set([
@@ -431,10 +450,14 @@ export function sugerir(orden, cotizaciones) {
   };
   const pal = s => new Set(claveHospital(s).split(' ').filter(p => p.length > 2 && !stop.has(p)));
   const po = pal(orden.hospital), tipoO = tipoEnt(orden.hospital);
-  const totalUnico = orden.total ? cotizaciones.filter(c => cercaTotal(orden.total, c.total)).length === 1 : false;
+  const empO = claveEmpresa(orden.empresa);
+  const mismasEmp = empO ? cotizaciones.filter(c => !claveEmpresa(c.empresa) || claveEmpresa(c.empresa) === empO) : cotizaciones;
+  const totalUnico = orden.total ? mismasEmp.filter(c => cercaTotal(orden.total, c.total)).length === 1 : false;
   const oItems = orden.items || [];
 
   return cotizaciones.map(c => {
+    const empC = claveEmpresa(c.empresa);
+    if (empO && empC && empO !== empC) return { c, p: -99, por: ['empresa distinta'], itemsCubiertos: [], montoCubierto: 0 };
     let p = 0; const por = [];
     const tipoC = tipoEnt(c.hospital), distintaEnt = Boolean(tipoO && tipoC && tipoO !== tipoC);
     const pc = pal(c.hospital), comunes = distintaEnt ? 0 : [...po].filter(x => pc.has(x)).length;
@@ -555,6 +578,8 @@ export function relacionarOrdenes(ordenes, vigentes, yaVinculada, resolverCot) {
       const c = cotVigenteDe(h);
       if (!c) return false;
       if (claveHospital(h.hospital) !== hClave) return false;
+      const empO = claveEmpresa(o.empresa), empH = claveEmpresa(h.empresa), empC = claveEmpresa(c.empresa);
+      if ((empO && empH && empO !== empH) || (empO && empC && empO !== empC)) return false;
       const mismoExp = Boolean(o.expediente && h.expediente && o.expediente === h.expediente);
       const mismaFecha = Boolean(o.fecha && h.fecha && o.fecha === h.fecha);
       if (!mismoExp && !mismaFecha) return false;
