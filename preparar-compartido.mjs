@@ -9,7 +9,7 @@ const cifrar = async b => { const iv = c.getRandomValues(new Uint8Array(12)); re
 const D = JSON.parse(fs.readFileSync(json, 'utf8')), docs = path.join(salida, 'docs'), usados = new Set(); let n = 0;
 const limpio = async (x, cotizacion) => {
   const { id, numero, anio, fecha, hospital, empresa, total, avisos, archivo, version, preferida, alta, cotId, cots, auto, enlacePor, items, ruta, pdfRuta } = x, hoja = pdfRuta || (/\.pdf$/i.test(ruta || '') ? ruta : ''),
-    r = { id, numero, anio, fecha, hospital, ...(empresa ? { empresa } : {}), total, avisos, archivo, version, preferida, alta, cotId, ...(cots?.length ? { cots } : {}), ...(auto ? { auto, enlacePor } : {}), ...(cotizacion && items?.length ? { items: items.map(({ desc, cant, precio, total }) => ({ desc, cant, precio, total })) } : {}) };
+    r = { id, numero, anio, fecha, hospital, ...(empresa ? { empresa } : {}), total, avisos, archivo, version, preferida, alta, cotId, ...(cots?.length ? { cots } : {}), ...(auto ? { auto, enlacePor } : {}), ...(items?.length ? { items: items.map(({ desc, cant, precio, total }) => ({ desc, cant, precio, total })) } : {}) };
   if (conPdf === '--pdf' && hoja && fs.existsSync(path.join(pdfs, hoja))) { fs.mkdirSync(docs, { recursive: true }); const b = fs.readFileSync(path.join(pdfs, hoja)), destino = path.join(docs, (r.doc = createHmac('sha256', crudo).update(b).digest('hex').slice(0, 32)) + '.bin'); if (!fs.existsSync(destino)) { fs.writeFileSync(destino + '.tmp', await cifrar(b)); fs.renameSync(destino + '.tmp', destino); } usados.add(r.doc + '.bin'); r.pdf = true; n++; }
   return r;
 };

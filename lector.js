@@ -520,7 +520,8 @@ const PROD_STOP = new Set([
 ]);
 const singular = w => (w.length > 4 && /[^S]S$/.test(w) && !/SIS$/.test(w)) ? w.slice(0, -1) : w;
 function infoProd(desc) {
-  const raw = sinTildes(desc || '').toUpperCase();
+  // En hojas escaneadas la S sale como $ y la talla queda pegada a la X del empaque: "TALLA $ X 100", "TALLA MX 100"
+  const raw = sinTildes(desc || '').toUpperCase().replace(/(\bTALLA\s*[:.]?\s*)\$(?![\w])/, '$1S').replace(/(\bTALLA\s*[:.]?\s*[SML])X(?=\s*\d{2,})/, '$1 X');
   const talla = raw.match(/\bTALLA\s*[:.]?\s*(XXL|XL|XS|S|M|L)\b/)?.[1] || '';
   const numM = raw.match(/\bN[°ºO*]?\s*(\d+(?:\s*1\/2|\.5)?)\b/);
   const numTalla = numM ? numM[1].replace(/\s*1\/2/, '.5').replace(/\s+/g, '') : '';
@@ -576,6 +577,24 @@ function emparejarItem(o, i) {
   if (cantExacta && o.cant >= 10 && (!po.pal.size || !pi.pal.size)) return { fuerza: 3, motivo: 'cantidad exacta', codIgual };
   return { fuerza: 0, motivo: '', codIgual };
 }
+
+// Producto por producto: lo cotizado frente a lo comprado en una o varias órdenes. Devuelve [{ i, compras: [item de la orden] }] y lo que no estaba cotizado
+export function compararProductos(cot, ordenes) {
+  const filas = (cot.items || []).map(i => ({ i, compras: [] })), items = ordenes.flatMap(o => o.items || []), listo = new Set();
+  const van = f => f.compras.reduce((s, x) => s + x.cant, 0), dar = (f, it) => { f.compras.push(it); listo.add(it); };
+  const cand = items.flatMap(it => filas.map(f => ({ it, f, r: emparejarItem(it, f.i), p: cercaPrecio(f.i.precio, it.precio), c: f.i.cant === it.cant, d: comunes(it.desc, f.i.desc) })));
+  // Primero lo más seguro. Una fila no recibe más de lo cotizado mientras haya otra explicación
+  const pasar = (vale, orden) => { for (const x of cand.filter(vale).sort(orden)) if (!listo.has(x.it) && van(x.f) + x.it.cant <= x.f.i.cant) dar(x.f, x.it); };
+  pasar(x => x.r.fuerza >= 3, (a, b) => b.r.fuerza + b.p * 2 + b.d / 10 - (a.r.fuerza + a.p * 2 + a.d / 10));
+  pasar(x => x.p && x.c, (a, b) => b.d - a.d);
+  // Compraron más cantidad, o es el único producto que queda en ambos lados
+  for (const it of items) if (!listo.has(it)) {
+    const libres = cand.filter(x => x.it === it && !x.f.compras.length && x.r.fuerza >= 0).sort((a, b) => b.p - a.p || b.d - a.d), x = libres[0];
+    if (x && (x.p || x.d > 1 || items.length === 1 && filas.length === 1)) dar(x.f, it);
+  }
+  return { filas, sueltos: items.filter(it => !listo.has(it)) };
+}
+const comunes = (a, b) => { const p = infoProd(a).pal, q = infoProd(b).pal; return [...p].filter(x => q.has(x)).length; };
 
 // Las compras de Minsa Móvil (ambulancias) salen a nombre del Ministerio de Salud: se aceptan si producto, cantidad y precio son iguales
 const compraMinsa = (o, c) => o.hospital === 'Ministerio de Salud' && c.hospital === 'Minsa Móvil' && o.items?.length > 0
