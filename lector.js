@@ -411,10 +411,12 @@ function productosIncompletos(lineas, total) {
   for (const l of lineas) {
     const cod = l.findIndex(s => /^\d{11,13}$/.test(s)), um = l.findIndex(s => /^(?:UNIDAD|UND?|PAR|KIT|CAJA|FRASCO|ROLLO)$/i.test(s)), fin = l.length - 1;
     if (cod < 0 || um < 0 || um < cod || !/^\d[\d,]*\.\d{2}$/.test(l[fin])) continue;
-    const monto = numero(l[fin]), pos = l.findIndex((s, i) => i > um && i < fin && /^\d+\.\d{4,6}$/.test(s)), precio = pos > 0 ? num(l[pos]) : 0;
+    let monto = numero(l[fin]); const pos = l.findIndex((s, i) => i > um && i < fin && /^\d+\.\d{4,6}$/.test(s)), precio = pos > 0 ? num(l[pos]) : 0;
     const escrita = l.slice(cod + 1, um).filter(s => /^\d{1,3}(?:[,.]\d{3})*\.?$|^\d+\.?$/.test(s)).map(s => Number(s.replace(/[,.]/g, '')))[0] || 0;
     const desc = l.slice(um + 1, pos > 0 ? pos : fin).join(' ').replace(/\s+\d{5,}$/, '').trim(), sacada = precio ? Math.round(monto / precio) : 0;
-    const cant = sacada && Math.abs(sacada * precio - monto) <= 0.02 ? sacada : escrita;
+    // Un dígito mal leído en la fila: si cantidad por precio da justo el total del documento, vale el total
+    if (escrita && precio && Math.abs(escrita * precio - total) <= 0.02) monto = total;
+    const cant = monto === total && escrita && Math.abs(escrita * precio - total) <= 0.02 ? escrita : sacada && Math.abs(sacada * precio - monto) <= 0.02 ? sacada : escrita;
     if (!cant || !/[a-z]{4}/i.test(desc)) continue;
     items.push({ n: items.length + 1, cod: l[cod], desc, cant, precio: Math.round(monto / cant * 1e6) / 1e6, total: monto });
   }
@@ -548,6 +550,10 @@ function emparejarItem(o, i) {
   return { fuerza: 0, motivo: '', codIgual };
 }
 
+// Las compras de Minsa Móvil (ambulancias) salen a nombre del Ministerio de Salud: se aceptan si producto, cantidad y precio son iguales
+const compraMinsa = (o, c) => o.hospital === 'Ministerio de Salud' && c.hospital === 'Minsa Móvil' && o.items?.length > 0
+  && o.items.every(i => c.items?.some(j => i.cant === j.cant && cercaPrecio(i.precio, j.precio) && emparejarItem(i, j).fuerza >= 3));
+
 // Propone la cotización que más se parece a una orden; si la coincidencia es clara, app.js la enlaza sola.
 export function sugerir(orden, cotizaciones) {
   const stop = new Set([
@@ -576,7 +582,7 @@ export function sugerir(orden, cotizaciones) {
     let p = 0; const por = [];
     const tipoC = tipoEnt(c.hospital), distintaEnt = Boolean(tipoO && tipoC && tipoO !== tipoC);
     const pc = pal(c.hospital), comunes = distintaEnt ? 0 : [...po].filter(x => pc.has(x)).length;
-    const mismoHosp = Boolean(orden.hospital) && claveHospital(orden.hospital) === claveHospital(c.hospital) || !distintaEnt && comunes > 0 && comunes >= Math.min(po.size, pc.size);
+    const mismoHosp = Boolean(orden.hospital) && claveHospital(orden.hospital) === claveHospital(c.hospital) || compraMinsa(orden, c) || !distintaEnt && comunes > 0 && comunes >= Math.min(po.size, pc.size);
     if (mismoHosp) { p += 3; por.push('mismo hospital'); }
     else if (comunes) { p += 2; por.push('hospital parecido'); }
     else if (distintaEnt || (po.size && pc.size)) p -= 3;
