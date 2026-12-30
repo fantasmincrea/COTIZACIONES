@@ -19,7 +19,7 @@ const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
 const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {}, fallidos: {} });
 // Súbelos cuando cambie lector.js o imagen.js. Lo ya leído se vuelve a interpretar con el texto guardado, sin abrir otra vez los archivos
-const LECTOR = 25, OCR = 17;
+const LECTOR = 26, OCR = 17;
 
 let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', empresa = 'todas', est = 'todas', orden = 'nueva', busca = '', pDesde = '', pHasta = '', pOrden = 'nueva', tabla = 'hosp', columnaG = '', sube = false, ocupado = false;
 // En la vista compartida (link con clave) solo se mira: no se guarda ni se cambia nada
@@ -639,6 +639,21 @@ async function archivoDe(x) {
   for (const p of partes) dir = await dir.getDirectoryHandle(p);
   return (await dir.getFileHandle(nombre)).getFile();
 }
+// Lo que ya leyó el vigilante de esta PC, por ruta. Así esta página no repite la lectura de las hojas escaneadas
+const abierta = Date.now();
+let leido = null, leidoDe = 0;
+async function traerLeido() {
+  if (window.CARPETA_VIGILANTE) return null;
+  try {
+    const f = await (await (await (await carpeta.getDirectoryHandle('pagina-cotizaciones')).getDirectoryHandle('.vigilante')).getFileHandle('leido.json')).getFile();
+    if (f.lastModified !== leidoDe) {
+      const d = JSON.parse(await f.text());
+      leido = new Map([['cot', d.cotizaciones], ['oc', d.ordenes]].flatMap(([real, l]) => l.filter(x => x.ruta && !x.fuera).map(x => [x.ruta, { real, x }]))); leidoDe = f.lastModified;
+    }
+  } catch { leido = null; leidoDe = 0; }
+  return leido;
+}
+const PROPIOS = ['id', 'alta', 'cotId', 'cots', 'auto', 'enlacePor', 'desvinculada', 'preferida', 'ignorado', 'manual', 'tipoManual', 'pdfRuta'];
 async function revisar() {
   if (!carpeta || !permiso || ocupado || $('#dialogo').open) return;
   // Con varias pestañas abiertas, solo una revisa a la vez
@@ -647,7 +662,7 @@ async function revisar() {
 async function revisarCarpeta() {
   ocupado = true; let nuevos = 0, cambiados = 0, mejorados = 0, movio = false;
   try {
-    await traer();
+    await traer(); const hechos = await traerLeido();
     const [lista, pdfsOcultos] = await Promise.all([listar(carpeta), listarPdfsOcultos()]);
     const rutas = new Set(lista.map(a => a.ruta)), porRuta = new Map(todo().filter(x => x.ruta).map(x => [x.ruta, x])), leerlos = [];
     for (const x of porRuta.values()) {
@@ -675,14 +690,26 @@ async function revisarCarpeta() {
       if (igual) {
         if (x.fuera) { x.fuera = false; movio = true; }
         if (x.lector === LECTOR && !otraCarpeta) continue;
-        // Cambió la página, no el archivo: se usa el texto guardado. Solo se abre de nuevo lo que tenía algo pendiente y no tiene texto guardado
-        const pendiente = x.avisos.length || !x.fecha || !x.numero || !x.hospital || !x.total;
+        // Cambió la página, no el archivo: se usa el texto guardado. Solo se abre de nuevo lo que no lo tiene
         t = x.manual ? null : await textoDe(x.id);
-        if (x.manual) { const h = conocido(x.hospital); if (h && !h.floja) x.hospital = h.nombre; }
-        if (x.manual || (!t && !pendiente && !otraCarpeta)) { x.lector = LECTOR; movio = true; continue; }
+        // Lo corregido a mano se respeta; solo se ordena el nombre del hospital, o se saca del archivo si quedó un resto como ": 010"
+        if (x.manual) { const h = conocido(x.hospital) || (/^[^\p{L}]*$|^regi[oó]n \S+$/iu.test(x.hospital) && conocido(x.archivo.replace(/\.\w+$/, ''))); if (h && !h.floja) x.hospital = h.nombre; }
+        if (x.manual) { x.lector = LECTOR; movio = true; continue; }
         // Mejoró la lectura de imágenes: las hojas escaneadas se leen otra vez, aunque no tuvieran avisos
         if (t && t.ocr !== OCR && (t.imagen || t.extra)) t = null;
       }
+      const y = hechos?.get(ruta), listo = y && y.x.lector >= LECTOR && y.x.peso === f.size && y.x.fechaArchivo === f.lastModified && !x?.tipoManual;
+      if (listo) {
+        const z = structuredClone(y.x); for (const c of PROPIOS) delete z[c];
+        z.hospital = D.alias[claveHospital(z.hospital)] || z.hospital;
+        if (x && !igual) delete x.manual;
+        const v = anotar({ x: z, real: y.real }, x, { ...datos, sha: y.x.sha }); if (pdfRuta) v.pdfRuta = pdfRuta;
+        await bd('readwrite', s => s.delete('texto|' + v.id)).catch(() => {});
+        delete D.fallidos[ruta]; if (!x) nuevos++; else if (igual) mejorados++; else cambiados++;
+        continue;
+      }
+      // El vigilante está releyendo con la versión nueva: se le espera hasta media hora antes de leer aquí
+      if (y && igual && y.x.lector < LECTOR && Date.now() - abierta < 18e5) continue;
       if (fallo?.marca === marca && fallo.n >= 3) continue;
       leerlos.push({ f, x, datos, marca, igual, t });
     }
@@ -709,7 +736,7 @@ async function revisarCarpeta() {
     // Con todo leído, cada orden busca su cotización; también las órdenes antiguas cuando llega una cotización nueva
     if (nuevos || cambiados || mejorados || movio) { autoRelacionar(); pintar(); await guardar(); }
     const malos = Object.keys(D.fallidos).map(r => r.split('/').pop());
-    if (leerlos.length) decir([nuevos && `${nuevos} ${nuevos > 1 ? 'archivos nuevos' : 'archivo nuevo'}.`, cambiados && `${cambiados} ${cambiados > 1 ? 'actualizados' : 'actualizado'}.`, mejorados && `${mejorados} revisados con la nueva versión.`, malos.length && `No se pudieron leer: ${malos.join(', ')}.`].filter(Boolean).join(' '));
+    if (leerlos.length || nuevos || cambiados || mejorados) decir([nuevos && `${nuevos} ${nuevos > 1 ? 'archivos nuevos' : 'archivo nuevo'}.`, cambiados && `${cambiados} ${cambiados > 1 ? 'actualizados' : 'actualizado'}.`, mejorados && `${mejorados} revisados con la nueva versión.`, malos.length && `No se pudieron leer: ${malos.join(', ')}.`].filter(Boolean).join(' '));
   } catch (e) {
     console.warn(e);
     if (e.name === 'NotAllowedError') permiso = false; else decir('No se pudo leer la carpeta. Comprueba que siga en el mismo lugar.');
@@ -917,8 +944,16 @@ async function actualizarLectura() {
   const d = await leerCompartido().catch(() => null);
   if (d && d.fechaDatos !== D.fechaDatos) { D = { ...vacio(), ...d }; pintar(); }
 }
+// Una pestaña que quedó abierta toma sola la versión nueva de la página
+let miradaVersion = Date.now();
+async function hayVersionNueva() {
+  if (window.CARPETA_VIGILANTE || Date.now() - miradaVersion < 120000 || document.hidden || ocupado || $('#visor').open || $('#dialogo').open) return;
+  miradaVersion = Date.now();
+  const v = t => t.match(/app\.js\?v=(\d+)/)?.[1], t = await fetch('./index.html', { cache: 'no-store' }).then(r => r.ok ? r.text() : '').catch(() => '');
+  if (+v(t) > +(v(document.querySelector('script[src*="app.js"]')?.src || '') || Infinity)) location.reload();
+}
 (async function vigilar() {
   await (lectura ? actualizarLectura() : revisar());
-  window.alRevisar?.(D, ultima); setTimeout(vigilar, lectura ? 60000 : 15000);
+  window.alRevisar?.(D, ultima); await hayVersionNueva(); setTimeout(vigilar, lectura ? 60000 : 15000);
 })();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) (lectura ? actualizarLectura : revisar)(); });

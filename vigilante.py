@@ -181,6 +181,8 @@ def subir():
 def procesar(lista, est):
     hacer_pdfs(lista, est.setdefault("sin_pdf", {})); lista = documentos()
     crudo = leer(lista); D = json.loads(crudo)
+    # Lo leído queda en la PC para que la página de edición lo tome sin leer otra vez los documentos. Git no lo sube
+    nuevo = CASA / "leido.nuevo"; nuevo.write_bytes(crudo); nuevo.replace(CASA / "leido.json")
     vivos = sum(not x.get("fuera") for t in ("cotizaciones", "ordenes") for x in D[t])
     if vivos < est.get("vivos", 0) * 0.7 and (not vivos or time.time() - est.setdefault("faltan", time.time()) < 3600):
         raise RuntimeError(f"Faltan muchos archivos de golpe ({est['vivos']} a {vivos}). No publiqué. Si siguen faltando en una hora, se publica así; vacío, nunca.")
