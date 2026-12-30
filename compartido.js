@@ -14,7 +14,7 @@ export async function leerCompartido() {
 }
 export const hayCompartido = async () => { try { return (await fetch('datos.bin', { method: 'HEAD', cache: 'no-cache' })).ok; } catch { return false; } };
 export async function pdfCompartido(x) {
-  const b = await abrir(`docs/${x.id}.bin`);
+  const b = await abrir(`docs/${x.doc || x.id}.bin`);
   if (!b) throw new Error('No disponible');
   return new Blob([b], { type: 'application/pdf' });
 }

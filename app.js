@@ -1,10 +1,10 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, clasificar, tipoDeCarpeta, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=26';
+import { leerLineas, leerCotizacion, leerOrden, clasificar, tipoDeCarpeta, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, versionVigente, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=27';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
 import { buscarFecha } from './fechas.js?v=15';
 import { prepararVisor, verPDF } from './visor.js?v=13';
 import { crearExcel, celda, columna, dia } from './excel.js?v=13';
-import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=13';
+import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=14';
 import { leerImagen } from './imagen.js?v=16';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
@@ -18,7 +18,7 @@ const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
 const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {}, fallidos: {} });
 // Súbelos cuando cambie lector.js o imagen.js. Lo ya leído se vuelve a interpretar con el texto guardado, sin abrir otra vez los archivos
-const LECTOR = 23, OCR = 16;
+const LECTOR = 24, OCR = 16;
 
 let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', empresa = 'todas', est = 'todas', orden = 'nueva', busca = '', pDesde = '', pHasta = '', pOrden = 'nueva', tabla = 'hosp', columnaG = '', sube = false, ocupado = false;
 // En la vista compartida (link con clave) solo se mira: no se guarda ni se cambia nada
@@ -43,7 +43,7 @@ async function bd(modo, f) {
 // Si la página está abierta en dos pestañas, ambas muestran lo último guardado
 const aviso = new BroadcastChannel('cotizaciones');
 const traer = async () => {
-  D = { ...vacio(), ...(await bd('readonly', s => s.get('todo'))) };
+  D = { ...vacio(), ...(await bd('readonly', s => s.get('todo'))) }; ocVale = null;
   // Vale la fecha escrita en el documento: se quita la advertencia de versiones anteriores
   for (const c of D.cotizaciones) c.avisos = c.avisos.filter(a => !a.startsWith('La fecha interna es de'));
 };
@@ -76,6 +76,8 @@ function autoRelacionar() {
       if (c && claveEmpresa(c.empresa) && claveEmpresa(c.empresa) !== empO) { delete o.cotId; cambioAlgo = true; }
     }
   }
+  // La versión nueva de una orden hereda la cotización que la persona eligió para la anterior
+  for (const [o, v] of valeOC()) if (o !== v && o.cotId && !o.auto && !v.cotId && !v.desvinculada) { v.cotId = o.cotId; if (o.cots) v.cots = o.cots; cambioAlgo = true; }
   const k = calcular();
   const yaVinculada = o => o.desvinculada || k.estaRelacionada(o);
   const nuevas = relacionarOrdenes(ords(), k.vigentes, yaVinculada, k.actual);
@@ -91,17 +93,14 @@ function autoRelacionar() {
 // --- Cálculos ---
 // Lo que ya no está en la carpeta o se marcó como "no contar" se conserva, pero no se muestra ni se suma
 const activos = l => l.filter(x => !x.fuera && !x.ignorado && !x.dudosa);
-const cots = () => activos(D.cotizaciones), ords = () => activos(D.ordenes), todo = () => [...D.cotizaciones, ...D.ordenes];
-const grupo = c => c.numero ? `${claveEmpresa(c.empresa)}|${c.anio}|${c.numero}|${claveHospital(c.hospital)}` : c.id;
+// De cada orden con versiones (ACT 1, ACT II…) solo cuenta y se ve la más alta. Se recalcula al empezar cada cálculo
+let ocVale = null;
+const valeOC = () => ocVale ||= lectura ? new Map(activos(D.ordenes).map(o => [o, o])) : versionVigente(activos(D.ordenes), 'oc');
+const cots = () => activos(D.cotizaciones), ords = () => [...valeOC()].filter(([o, v]) => o === v).map(([o]) => o), todo = () => [...D.cotizaciones, ...D.ordenes];
 function calcular() {
-  const vig = new Map(), porId = new Map();
-  const peso = c => [c.preferida || 0, Math.max(c.version || 0, versionDeArchivo(c.archivo || '')), c.alta || 0];
-  for (const c of cots()) {
-    porId.set(c.id, c);
-    const a = vig.get(grupo(c)), x = peso(c), y = a && peso(a), i = a ? x.findIndex((v, k) => v !== y[k]) : 0;
-    if (!a || (i >= 0 && x[i] > y[i])) vig.set(grupo(c), c);
-  }
-  const actual = id => { const c = porId.get(id); return c && vig.get(grupo(c)); };
+  ocVale = null;
+  const l = cots(), vale = lectura ? new Map(l.map(c => [c, c])) : versionVigente(l, 'cot'), porId = new Map(l.map(c => [c.id, c]));
+  const actual = id => vale.get(porId.get(id));
   const enlaces = o => {
     if (Array.isArray(o.cots) && o.cots.length) {
       const res = [];
@@ -121,8 +120,8 @@ function calcular() {
       ganado.get(v.id).push({ o, monto });
     }
   }
-  return { vigentes: [...vig.values()], porId, ganado,
-    esVigente: c => vig.get(grupo(c)) === c, actual, enlaces, estaRelacionada: o => enlaces(o).length > 0 };
+  return { vigentes: l.filter(c => vale.get(c) === c), porId, ganado,
+    esVigente: c => vale.get(c) === c, actual, enlaces, estaRelacionada: o => enlaces(o).length > 0 };
 }
 const enEmp = x => empresa === 'todas' || claveEmpresa(x.empresa) === empresa;
 const enHosp = x => enEmp(x) && (hosp === 'todos' || claveHospital(x.hospital) === hosp);
@@ -280,7 +279,7 @@ function verPortada(k) {
   if (!cots().length) return `<div class="titular"><h1>Cuánto cotizaste y cuánto ganaste, hospital por hospital</h1>${carpeta && permiso ? '<p>Aún no hay cotizaciones en la carpeta.</p>' : ''}</div>`;
   if (vista !== 'resumen') {
     if (vista === 'productos') return `<div class="titular"><h1>Precios por producto</h1><p>Historial de precios cotizados en ${esc(periodo())}${hosp === 'todos' ? '' : ' para este hospital'}</p></div>`;
-    const l = (vista === 'ordenes' ? ords() : cots()).filter(x => enHosp(x) && enMes(x));
+    const l = (vista === 'ordenes' ? ords() : k.vigentes).filter(x => enHosp(x) && enMes(x));
     return `<div class="titular"><h1>${vista === 'ordenes' ? plural(l.length, 'orden de compra', 'órdenes de compra') : plural(l.length, 'cotización', 'cotizaciones')}</h1><p>${S(vista === 'ordenes' ? suma(l, o => o.total) : cot)} en ${esc(periodo())}${vista === 'ordenes' ? '' : ', sin repetir versiones'}</p></div>`;
   }
   const cab = `<div class="titular doble"><div><p>Cotizado en ${esc(periodo())}</p><h1 class="monto">${S(cot)}</h1>
@@ -548,7 +547,7 @@ function interpretar(t, nombre, { ruta = '', tipo = '', manual = '' } = {}) {
   // Si el texto no trae una fecha clara, puede estar dentro de una imagen de la hoja
   if (t.extra && !x.fechaSegura) { const g = buscarFecha(t.extra, nombre); if (g.segura) { x.avisos = x.avisos.filter(a => !/fecha/i.test(a)); x.fecha = g.fecha; x.fechaSegura = true; if (real === 'cot') x.anio ||= g.fecha.slice(0, 4); if (g.aviso) x.avisos.push(g.aviso); } }
   x.hospital = D.alias[claveHospital(x.hospital)] || x.hospital;
-  if (real === 'oc' && x.numero && ords().some(o => o.archivo !== nombre && o.numero === x.numero && claveHospital(o.hospital) === claveHospital(x.hospital)))
+  if (real === 'oc' && x.numero && activos(D.ordenes).some(o => o.archivo !== nombre && versionDeArchivo(o.archivo) === versionDeArchivo(nombre) && o.numero === x.numero && claveHospital(o.hospital) === claveHospital(x.hospital)))
     x.avisos.push('Puede estar repetida: hay otra orden con el mismo número');
   return { x, real };
 }
@@ -809,8 +808,8 @@ function excel() {
   hojas.push({ nombre: 'Por mes', congelar: 4, filtro: `A4:G${4 + pMes.length}`, anchos: [16, 16, 14, 20, 13, 20, 13], filas: [...titulo('Por mes', 'Lo ganado se cuenta en el mes de la cotización'), ...grupoXL(pMes, ['Año', 'Mes'], x => [num(nomA(x.id.slice(0, 4))), celda(x.id ? MES[+x.id.slice(5) - 1] : '')], 4)] });
   hojas.push({ nombre: 'Hospital por año', congelar: 4, primera: true, anchos: [44, ...anios.map(() => 18), 20], filas: [...titulo('Hospital por año', 'Monto cotizado en S/'), ...cruce(v, anios.map(a => [a, nomA(a)]), anioDe)] });
   for (const a of anios.filter(Boolean)) hojas.push({ nombre: a, congelar: 4, primera: true, anchos: [44, ...MES.map(() => 17), 19], filas: [...titulo(`Año ${a}: hospital por mes`, 'Monto cotizado en S/'), ...cruce(v.filter(c => anioDe(c) === a), MES.map((m, i) => [String(i + 1).padStart(2, '0'), m]), c => c.fecha.slice(5, 7))] });
-  const lc = cots().sort((a, b) => a.fecha.localeCompare(b.fecha)), fc = 4 + lc.length, partes = f => [num(nomA(f.slice(0, 4))), celda(f ? MES[+f.slice(5, 7) - 1] : '')];
-  hojas.push({ nombre: 'Cotizaciones', congelar: 4, filtro: lc.length ? `A4:K${fc}` : '', anchos: [11, 14, 14, 14, 28, 42, 19, 18, 19, 24, 62], filas: [...titulo('Todas las cotizaciones', 'Las versiones anteriores aparecen, pero no se suman en ningún total'), [...['Año', 'Mes', 'Fecha', 'Número', 'Empresa', 'Hospital'].map(c => celda(c, H)), celda('Cotizado', N), celda('Estado', H), celda('Ganado', N), celda('Órdenes de compra', H), celda('Archivo', H)],
+  const lc = [...v].sort((a, b) => a.fecha.localeCompare(b.fecha)), fc = 4 + lc.length, partes = f => [num(nomA(f.slice(0, 4))), celda(f ? MES[+f.slice(5, 7) - 1] : '')];
+  hojas.push({ nombre: 'Cotizaciones', congelar: 4, filtro: lc.length ? `A4:K${fc}` : '', anchos: [11, 14, 14, 14, 28, 42, 19, 18, 19, 24, 62], filas: [...titulo('Todas las cotizaciones', 'De cada cotización aparece solo la versión más alta'), [...['Año', 'Mes', 'Fecha', 'Número', 'Empresa', 'Hospital'].map(c => celda(c, H)), celda('Cotizado', N), celda('Estado', H), celda('Ganado', N), celda('Órdenes de compra', H), celda('Archivo', H)],
     ...lc.map(c => { const e = k.esVigente(c); return [...partes(c.fecha), dia(c.fecha), celda(c.numero || 'Sin número'), celda(c.empresa || ''), celda(nomH(c)), celda(c.total || 0, 'monto'), celda(!e ? 'Versión anterior' : k.ganado.has(c.id) ? 'Favorable' : 'Sin orden'), celda(e ? montoOC(k, c) : 0, 'monto'), celda(e ? [...new Set((k.ganado.get(c.id) || []).map(x => x.o.numero))].join(' / ') : ''), celda(c.archivo)]; }),
     [celda('Total general', 'total'), ...Array(5).fill(celda('', 'total')), celda(cot, 'totalM', lc.length ? `SUMIF(H5:H${fc},"<>Versión anterior",G5:G${fc})` : ''), celda('', 'total'), celda(gan, 'totalM', lc.length ? `SUM(I5:I${fc})` : ''), celda('', 'total'), celda('', 'total')]] });
   const lo = [...oc].sort((a, b) => a.fecha.localeCompare(b.fecha)), fo = 4 + lo.length;
@@ -897,7 +896,8 @@ if (clave()) {
 } else {
   try {
     await traer();
-    if (puedeCarpeta) carpeta = await bd('readonly', s => s.get('carpeta')) || null;
+    // El vigilante de la PC (vigilante.py) entrega la carpeta directamente
+    if (puedeCarpeta) carpeta = window.CARPETA_VIGILANTE || await bd('readonly', s => s.get('carpeta')) || null;
     permiso = !!carpeta && await carpeta.queryPermission({ mode: 'read' }) === 'granted';
   } catch { decir('Este navegador no permite guardar datos. Evita el modo incógnito.'); }
   // Quien llega sin carpeta propia y sin la clave no ve datos ni puede cargar los suyos; el dueño entra con #mi-carpeta
@@ -908,5 +908,14 @@ if (!lectura) navigator.storage?.persist?.();
 prepararVisor(pdfjs);
 if (!lectura && autoRelacionar()) await guardar();
 pintar();
-(async function vigilar() { await revisar(); setTimeout(vigilar, 15000); })();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) revisar(); });
+// El link de observación vuelve a mirar cada minuto si el vigilante publicó algo nuevo
+async function actualizarLectura() {
+  if (document.hidden || $('#visor').open || $('#dialogo').open) return;
+  const d = await leerCompartido().catch(() => null);
+  if (d && d.fechaDatos !== D.fechaDatos) { D = { ...vacio(), ...d }; pintar(); }
+}
+(async function vigilar() {
+  await (lectura ? actualizarLectura() : revisar());
+  window.alRevisar?.(D, ultima); setTimeout(vigilar, lectura ? 60000 : 15000);
+})();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) (lectura ? actualizarLectura : revisar)(); });

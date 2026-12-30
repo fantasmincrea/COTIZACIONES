@@ -229,20 +229,39 @@ function aRomano(s) {
   return tot;
 }
 
+// "hola", "hola act 1", "hola act2", "hola ACT III", "hola act. 5": el número puede ser normal o romano, pero no una fecha (act 15.12)
+const MARCA = (palabra, r = '') => new RegExp(String.raw`(^|[\s._(-])${palabra}(?:[\s._#(-]*${r}(?:N[°º.]\s*)?(\d{1,2}|[IVXL]+)(?![\d°º]|[.\-/]\d))?(?=$|[\s._)-])\)?`, 'gi');
+const MOD = MARCA('MOD(?:IFICAD[OA])?', String.raw`R?[\s._-]*`), ACT = MARCA('ACT(?:UALIZAD[OA]|UALIZACI[OÓ]N)?');
+const sinExt = a => (a || '').normalize('NFC').replace(/\.(?:pdf|xlsx)$/i, '');
+const mayorMarca = (a, re, solo) => Math.max(-1, ...[...a.matchAll(re)].map(m => !m[2] ? solo : /^\d+$/.test(m[2]) ? +m[2] : aRomano(m[2])));
 export function versionDeArchivo(a) {
-  let ver = 0;
-  const mod = a.match(/(?:^|[\s._(-])MOD(?:IFICAD[OA])?(?:[\s._-]*R?[\s._-]*(\d+|[IVXL]+))?(?=$|[\s._)-])/i);
-  if (mod) {
-    const n = mod[1] ? (/^\d+$/.test(mod[1]) ? +mod[1] : aRomano(mod[1])) : 0;
-    ver = Math.max(ver, 100 + n);
+  const n = sinExt(a), mod = mayorMarca(n, MOD, 0), act = mayorMarca(n, ACT, 1);
+  return mod >= 0 ? 100 + mod + (act > 0 ? act * 0.01 : 0) : Math.max(0, act);
+}
+// El nombre sin la marca de versión: "hola act 2.pdf" y "hola.pdf" son la misma familia
+export const familiaDeArchivo = a => sinTildes(sinExt(a).replace(MOD, '$1').replace(ACT, '$1 \u0001').replace(/\u0001\s+E\s*$/i, '')).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// De cada documento con varias versiones queda una sola: la del número más alto. Devuelve cada registro con el que vale.
+export function versionVigente(lista, tipo) {
+  const padre = new Map(lista.map(x => [x, x])), raiz = x => { while (padre.get(x) !== x) x = padre.get(x); return x; };
+  const ver = new Map(lista.map(x => [x, versionDeArchivo(x.archivo)])), cajas = new Map();
+  const poner = (k, x) => { if (!cajas.has(k)) cajas.set(k, []); cajas.get(k).push(x); };
+  for (const x of lista) {
+    const fam = x.huella || x.ruta ? familiaDeArchivo(x.archivo) : '';
+    if (fam) poner(`nombre|${(x.ruta || '').split('/').slice(0, -1).join('/')}|${fam}`, x);
+    if (x.numero) poner(`${tipo}|${claveEmpresa(x.empresa)}|${tipo === 'cot' ? x.anio : (x.fecha || '').slice(0, 4)}|${x.numero}|${claveHospital(x.hospital)}`, x);
   }
-  const act = a.match(/(?:^|[\s._(-])ACT(?:UALIZAD[OA]|UALIZACI[OÓ]N)?(?:[\s._-]*(\d+|[IVXL]+))?(?=$|[\s._)-])/i);
-  if (act) {
-    const n = act[1] ? (/^\d+$/.test(act[1]) ? +act[1] : aRomano(act[1])) : 1;
-    if (mod) ver += (n || 1) * 0.01;
-    else ver = Math.max(ver, n || 1);
+  for (const [k, l] of cajas) {
+    // Una cotización se reconoce por su número. Las órdenes y los nombres iguales solo se juntan si alguno dice ACT o MOD
+    if (!k.startsWith('cot|') && new Set(l.map(x => ver.get(x))).size < 2) continue;
+    for (const x of l) padre.set(raiz(x), raiz(l[0]));
   }
-  return ver;
+  const peso = x => [ver.get(x), x.preferida || 0, x.fechaArchivo || 0, x.alta || 0], mejor = new Map();
+  for (const x of lista) {
+    const g = raiz(x), a = mejor.get(g); if (!a) { mejor.set(g, x); continue; }
+    const p = peso(x), q = peso(a), i = p.findIndex((v, k) => v !== q[k]);
+    if (i >= 0 && p[i] > q[i]) mejor.set(g, x);
+  }
+  return new Map(lista.map(x => [x, mejor.get(raiz(x))]));
 }
 
 // --- Clasificador: ¿cotización u orden de compra? ---
