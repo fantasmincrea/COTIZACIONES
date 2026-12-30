@@ -1,6 +1,6 @@
 // Convierte el texto de un PDF en los datos de una cotización u orden de compra.
 import { buscarFecha } from './fechas.js?v=15';
-import { leerHospital, conocido } from './hospitales.js?v=1';
+import { leerHospital, conocido, limpiarNombre } from './hospitales.js?v=1';
 export const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
   .replace(/\b(?:ESSALUD\s+)?RED\s+(?:ASISTENCIAL|PRESTACIONAL)\b/g, 'ESSALUD')
@@ -8,14 +8,31 @@ export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-
   .replace(/\b(DE|DEL|LA|EL|NACIONAL|MINSA)\b/g, ' ').replace(/\s+/g, ' ').trim()
   .replace(/^(REBAGLIATI|ALMENARA|SABOGAL)$/, 'ESSALUD $1');
 export const EMPRESAS = ['Utilitarios Médicos S.A.C.', 'Sanex Peruana S.A.C.', 'Sáenz'];
-export const claveEmpresa = s => {
+const claves = new Map();
+export const claveEmpresa = s => { if (!claves.has(s)) claves.set(s, sacarClave(s)); return claves.get(s); };
+const sacarClave = s => {
   const t = sinTildes(s || '').toLowerCase().trim();
   if (!t) return '';
   if (/utilitarios|utilmedic|20419385442/.test(t)) return 'utilitarios';
   if (/sanex\s+peruana|20601014654|^sanex$/.test(t)) return 'sanex';
   if (/\bsaenz\b/.test(t)) return 'saenz';
-  return t.replace(/[^a-z0-9]+/g, ' ').trim();
+  return t.replace(/[^a-z0-9]+/g, ' ').trim().replace(/ (?:s a c|sac|s a a|saa|s a|sa|e i r l|eirl|s r l|srl|s c r l|scrl)$/, '');
 };
+// Empresa que vende, para quien usa la página con otras empresas: se lee del propio documento
+const FORMA = String.raw`(?:S\.?\s?A\.?\s?C\.?|S\.?\s?A\.?\s?A\.?|E\.?\s?I\.?\s?R\.?\s?L\.?|S\.?\s?C\.?\s?R\.?\s?L\.?|S\.?\s?R\.?\s?L\.?(?:tda\.?)?|S\.?\s?A\.?)(?![\p{L}\d])`;
+const RAZON = new RegExp(String.raw`([\p{L}\d&][\p{L}\d&.,'’\- ]{2,70}?)[\s,.\-]+(${FORMA})`, 'iu');
+const ROTULO = /^.*?(?:se[ñn]or(?:\(?es\)?)?|raz[oó]n\s+social|proveedor|contratista|empresa)\s*(?:\(es\))?\s*[:.]\s*/iu;
+const OTRA_RAZON = /\b(?:banco|bank|scotiabank|interbank|bbva|essalud|hospital|instituto|ministerio|seguros)\b/i;
+const bonito = (n, f) => n.trim().replace(/^(?:\d{11}|R\.?U\.?C\.?)[\s:\-]*/i, '').split(/\s+/).map((p, i) => i && /^(?:de|del|la|las|los|el|y|e)$/i.test(p) ? p.toLowerCase() : p.length <= 3 && !/[aeiouáéíóú]/i.test(p) || /[&.]/.test(p) ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1).toLowerCase()).join(' ')
+  + ' ' + (l => ({ SAC: 'S.A.C.', SAA: 'S.A.A.', EIRL: 'E.I.R.L.', SCRL: 'S.C.R.L.', SRL: 'S.R.L.', SRLTDA: 'S.R.L.', SA: 'S.A.' })[l] || l)(f.toUpperCase().replace(/[^A-Z]/g, ''));
+export function empresaDelDocumento(lineas, orden) {
+  const filas = lineas.map(l => l.join(' ')), con = t => { const m = t.match(RAZON); return m && !OTRA_RAZON.test(sinTildes(m[1])) ? bonito(m[1], m[2]) : ''; };
+  // En una orden, "Señores" es quien vende; en una cotización es el cliente
+  if (orden) for (const f of filas) if (ROTULO.test(f)) { const e = con(f.replace(ROTULO, '')); if (e) return e; }
+  const cliente = orden ? -1 : filas.findIndex(f => /^\W*se[ñn]or(?:es)?\b/iu.test(f));
+  for (const [i, f] of filas.entries()) if (cliente < 0 || i < cliente || i > cliente + 3) { const e = con(f.replace(/^\s*(?:raz[oó]n\s+social|empresa|proveedor)\s*[:.]\s*/iu, '')); if (e) return e; }
+  return '';
+}
 export const empresaDe = (texto, archivo = '') => {
   const t = sinTildes(`${texto || ''}\n${archivo || ''}`).toLowerCase();
   // Priorizar siempre el RUC del proveedor (evita confundir una marca como UTILMEDIC/SANEX con la razón social)
@@ -310,6 +327,13 @@ export function cotizacionesCitadas(texto, archivo = '') {
   return [...r];
 }
 
+// Un cliente que no es hospital (municipalidad, clínica, empresa): lo escrito junto o debajo de "Señores" o "Cliente"
+function clienteDe(lineas) {
+  const filas = lineas.map(l => l.join(' ').replace(/\s+/g, ' ').trim()), i = filas.findIndex(f => /^(?:se[ñn]or(?:\(?es\)?)?|cliente|raz[oó]n\s+social\s+del\s+cliente)\b/iu.test(f));
+  if (i < 0) return '';
+  const s = filas[i].replace(/^(?:se[ñn]or(?:\(?es\)?)?|cliente|raz[oó]n\s+social\s+del\s+cliente)\s*[:.\-]*\s*/iu, '') || filas[i + 1] || '';
+  return /\p{L}{3}/u.test(s) && !/^(?:presente|item|descripci|atenci|ruc|fecha)/i.test(s) ? limpiarNombre(s.replace(/\s*\bR\.?U\.?C\b.*$/i, '')) : '';
+}
 export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   const texto = lineas.map(l => l.join(' ')).join('\n'), avisos = [];
   const m = texto.match(/(?:U\.?\s*M\.?|COTIZACI[OÓ]N)\s*Nro\.?\s*:?\s*(\d{1,2})\s*[-,.]\s*(\d{1,4})\s*-\s*(\d{4})/i)
@@ -317,7 +341,10 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   // El número lleva coma y tres cifras: "12,133 (15.12)" es la 12,133 y no la 15,12, que es su fecha
   const f = archivo.match(/\b(\d{1,2})\s*,\s*(\d{3,4})\b/) || archivo.match(/\(\s*(\d{1,2})\s*[.\-]\s*(\d{3,4})\s*\)/) || archivo.match(/\(\s*(\d{1,2})\s*[,\-]\s*(\d{1,2})\s*\)/);
   const fmtCot = r => r ? r[1].padStart(2, '0') + ',' + r[2].padStart(3, '0') : '';
-  const numDoc = fmtCot(m), numArch = fmtCot(f), numeroCot = numDoc || numArch;
+  const numDoc = fmtCot(m), numArch = fmtCot(f);
+  // Otras numeraciones ("Cotización N° 0045-2026", "Proforma 001-125"): se guarda tal como está escrita
+  const suelto = m || f ? '' : (texto.match(/\b(?:cotizaci[oó]n|proforma|presupuesto)\s*(?:n(?:ro|[uú]mero)?\s*\.?\s*[°ºo*]?\.?)?\s*[:#]?\s*((?:[A-Z]{1,4}-?)?\d{1,8}(?:\s*-\s*\d{2,6})?)(?![\d/.,])/iu) || archivo.match(/\b(?:cot(?:izaci[oó]n)?|proforma|presupuesto)\W*(?:n(?:ro)?\W*)?((?:[A-Z]{1,4}-?)?\d{1,8}(?:-\d{2,6})?)/iu))?.[1].replace(/\s/g, '') || '';
+  const numeroCot = numDoc || numArch || suelto;
   const { fecha, aviso, segura } = buscarFecha(lineas, archivo);
   const anio = m ? m[3] : fecha.slice(0, 4);
   const items = buscarProductos(lineas, excel), suma = redondo(items.reduce((s, i) => s + i.total, 0));
@@ -336,7 +363,7 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   }
   if (aviso) avisos.push(aviso);
   if (!numeroCot) avisos.push('No se encontró el número');
-  const hospital = leerHospital(lineas, archivo);
+  const hospital = leerHospital(lineas, archivo) || clienteDe(lineas);
   if (!hospital) avisos.push('No se encontró el hospital');
   if (imagen && lineas.length >= 4) {
     const numOk = Boolean(numArch ? !numDoc || numDoc === numArch : numDoc);
@@ -348,7 +375,7 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
     if (!totalOk && !avisoTotal) porComprobar.push('total');
     if (porComprobar.length) avisos.push(`Leída de una imagen: comprueba ${unirLista(porComprobar)}`);
   }
-  return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, empresa: empresaDe(texto, archivo), total, items, avisos, version: versionDeArchivo(archivo) };
+  return { archivo, fechaSegura: segura, numero: numeroCot, anio, fecha, hospital, empresa: empresaDe(texto, archivo) || empresaDelDocumento(lineas, false), total, items, avisos, version: versionDeArchivo(archivo) };
 }
 
 function hospitalDeUnidadEjecutora(lineas) {
@@ -435,7 +462,7 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
     || cab.match(/(?:DE\s+INTERNAMIENTO|MODULO\s+DE\s+LOGISTICA)[^\d\n]{0,40}(?:N\S{0,3}\s*)?(0{2,}\d{2,6})\b/i)
     || cab.split('\n').filter(l => !/\b(?:SIAF|IDENTIFICACI|RUC|CUADRO)\b/i.test(l)).join('\n').match(/\bN\s*[°ºo*"'ª?]\s*(0{2,}\d{2,6})\b/i);
   const mArch = archivo.match(/(?:\bO\s*\/?\s*C\b|COMPRA)[^\d]{0,8}(\d+)/i) || archivo.match(/(\d{3,})/);
-  const numDoc = normNum(mDoc?.[1]), numArch = normNum(mArch?.[1]), num = elegirNumero(numDoc, numArch, texto, imagen);
+  const numDoc = normNum(mDoc?.[1]), numArch = normNum(mArch?.[1]), num = !numDoc || /(?:\bO\s*\/?\s*C\b|COMPRA)/i.test(archivo) || numArch.length > 3 ? elegirNumero(numDoc, numArch, texto, imagen) : numDoc;
   const expM = texto.match(/\bEXP(?:EDIENTE)?(?:\s+SGD)?(?!\s*\.?\s*SIAF)(?:[\s.:/\-]*N[°ºo*"”'ª?]?[\s.:/\-]*)?[\s.:/\-]*(\d{8,18}|\d{4,6}-\d{2})\b/i);
   const expediente = expM ? expM[1] : '';
   const ue = hospitalDeUnidadEjecutora(lineas);
@@ -483,7 +510,7 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
       if (porComprobar.length) avisos.push(`Leída de una imagen: comprueba ${unirLista(porComprobar)}`);
     }
   }
-  return { archivo, fechaSegura: segura, numero: num, ...(expediente ? { expediente } : {}), fecha, hospital, empresa: empresaDe(texto, archivo), total, items, citas: cotizacionesCitadas(texto, archivo), avisos };
+  return { archivo, fechaSegura: segura, numero: num, ...(expediente ? { expediente } : {}), fecha, hospital, empresa: empresaDe(texto, archivo) || empresaDelDocumento(lineas, true), total, items, citas: cotizacionesCitadas(texto, archivo), avisos };
 }
 
 const PROD_STOP = new Set([

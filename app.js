@@ -1,5 +1,5 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, clasificar, tipoDeCarpeta, sugerir, sugerencia, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, versionVigente, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=30';
+import { leerLineas, leerCotizacion, leerOrden, clasificar, tipoDeCarpeta, sugerir, sugerencia, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, versionVigente, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=31';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
 import { buscarFecha } from './fechas.js?v=15';
 import { prepararVisor, verPDF } from './visor.js?v=13';
@@ -19,7 +19,7 @@ const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
 const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {}, fallidos: {} });
 // Súbelos cuando cambie lector.js o imagen.js. Lo ya leído se vuelve a interpretar con el texto guardado, sin abrir otra vez los archivos
-const LECTOR = 27, OCR = 17;
+const LECTOR = 28, OCR = 17;
 
 let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', empresa = 'todas', est = 'todas', orden = 'nueva', busca = '', pDesde = '', pHasta = '', pOrden = 'nueva', tabla = 'hosp', columnaG = '', sube = false, ocupado = false;
 // En la vista compartida (link con clave) solo se mira: no se guarda ni se cambia nada
@@ -131,6 +131,8 @@ const enMes = x => enAnio(x) && (mes === 'todos' || (x.fecha || '').slice(5, 7) 
 const periodo = () => mes === 'todos' ? (anio === 'todos' ? 'todos los años' : anio || 'sin fecha') : MES[+mes - 1].toLowerCase() + (anio === 'todos' ? ' de todos los años' : ' ' + anio);
 const montoOC = (k, c) => suma(k.ganado.get(c.id) || [], x => x.monto);
 
+// Las tres empresas de siempre solo se ofrecen si hay algún documento suyo; otra persona ve únicamente las suyas
+const empresasFijas = () => todo().some(x => EMPRESAS.some(e => claveEmpresa(e) === claveEmpresa(x.empresa))) ? EMPRESAS : [];
 const NOM_CORTO_EMP = {
   'utilitarios medicos': 'Utilitarios Médicos',
   'sanex peruana': 'Sanex Peruana',
@@ -138,7 +140,7 @@ const NOM_CORTO_EMP = {
 };
 const nombreCortoEmp = e => NOM_CORTO_EMP[claveEmpresa(e)] || e || 'Sin empresa';
 function listaEmpresas() {
-  const m = new Map(EMPRESAS.map(e => [claveEmpresa(e), e]));
+  const m = new Map(empresasFijas().map(e => [claveEmpresa(e), e]));
   for (const x of [...cots(), ...ords()]) if (x.empresa && !m.has(claveEmpresa(x.empresa))) m.set(claveEmpresa(x.empresa), x.empresa);
   return [...m].map(([id, nombre], i) => ({ id, nombre, corto: nombreCortoEmp(nombre), cls: `e${i % 6}` }));
 }
@@ -469,10 +471,10 @@ function verProductos(k) {
 
 const hora = f => f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
 function verCarpeta() {
-  if (aviso0) return `<div class="soltar"><p><strong>${aviso0}</strong></p></div>`;
+  if (aviso0) return `<div class="soltar"><p><strong>${aviso0}</strong></p>${!clave() && puedeCarpeta ? '<p class="mini">¿Quieres usar esta página con tus propios documentos? No hay que instalar nada y nadie más los ve.</p><button class="p" data-a="propia">Usar con mis documentos</button>' : ''}</div>`;
   if (lectura) return '';
   if (!puedeCarpeta) return zona('cot', 'Arrastra aquí las cotizaciones y órdenes de compra', 'Este navegador no puede leer una carpeta. Usa Chrome o Edge en una computadora para que se carguen solas.');
-  if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF o Excel</strong></p><p class="mini">Se hace una sola vez. La página lee los archivos en tu computadora y no los sube a internet.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>`;
+  if (!carpeta) return `<div class="soltar"><p><strong>Conecta la carpeta donde guardas tus PDF o Excel</strong></p><p class="mini">Puede tener todo junto o en carpetas. La página separa las cotizaciones de las órdenes de compra, lee los datos y las une.</p><p class="mini">Tus archivos no se suben a internet. Deja la página abierta y lo que agregues a la carpeta aparecerá solo.</p><button class="p" data-a="conectar">Elegir carpeta</button></div>`;
   if (!permiso) return `<div class="soltar"><p><strong>Chrome pide tu permiso para volver a leer la carpeta ${esc(carpeta.name)}</strong></p><p class="mini">Elige "Permitir en cada visita" para que no lo pregunte más.</p><button class="p" data-a="permitir">Dar permiso</button> <button data-a="conectar">Elegir otra carpeta</button></div>`;
   return '';
 }
@@ -491,7 +493,7 @@ function pintar() {
   const k = calcular(), todos = [...cots(), ...ords()], foco = document.activeElement?.id === 'busca' && document.activeElement.selectionStart;
   const anios = listaAnios(), hs = new Map();
   for (const x of todos) if (!hs.has(claveHospital(x.hospital))) hs.set(claveHospital(x.hospital), x.hospital || 'Sin hospital');
-  const emps = new Map(EMPRESAS.map(e => [claveEmpresa(e), e]));
+  const emps = new Map(empresasFijas().map(e => [claveEmpresa(e), e]));
   for (const x of todos) if (x.empresa && !emps.has(claveEmpresa(x.empresa))) emps.set(claveEmpresa(x.empresa), x.empresa);
   if (empresa !== 'todas' && !emps.has(empresa)) empresa = 'todas';
   $('#empresa').innerHTML = op('todas', 'Todas', empresa) + [...emps].map(([v, t]) => op(v, t, empresa)).join('');
@@ -537,11 +539,22 @@ async function sacarTexto(f, progreso) {
   }
   return { lineas, imagen, ocr: OCR };
 }
+// Una letra mal leída en una hoja escaneada no crea otra empresa: se usa el nombre que ya está en los demás documentos
+function empresaConocida(e) {
+  const k = claveEmpresa(e); if (!k || k.length < 8) return e;
+  for (const y of todo()) { const q = claveEmpresa(y.empresa); if (q === k) return y.empresa; if (q && Math.abs(q.length - k.length) < 3 && distancia(k, q) <= 2) return y.empresa; }
+  return e;
+}
+function distancia(a, b) {
+  let f = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { const g = [i]; for (let j = 1; j <= b.length; j++) g[j] = Math.min(f[j] + 1, g[j - 1] + 1, f[j - 1] + (a[i - 1] !== b[j - 1])); f = g; }
+  return f[b.length];
+}
 // Del texto a los datos: clasifica el documento y saca número, fecha, hospital, empresa y total
 function interpretar(t, nombre, { ruta = '', tipo = '', manual = '' } = {}) {
   const k = clasificar(t.lineas, nombre, ruta, tipo), real = manual || k.tipo || 'cot';
   const x = (real === 'cot' ? leerCotizacion : leerOrden)(t.lineas, nombre, t.imagen, esXlsx(nombre));
-  x.empresa = x.empresa || empresaDe('', ruta);
+  x.empresa = empresaConocida(x.empresa || empresaDe('', ruta));
   x.clase = manual ? 'lo elegiste tú' : k.por.join(', ');
   x.dudosa = !manual && !k.tipo;
   if (k.aviso && !manual) x.avisos.unshift(k.aviso);
@@ -757,7 +770,7 @@ function editar(x, tipo) {
   const d = $('#dialogo');
   d.innerHTML = `<form method="dialog"><h2>${nuevo ? 'Agregar' : 'Editar'} ${tipo === 'cot' ? 'cotización' : 'orden de compra'}</h2>
     <label>Tipo<select name="tipo"><option value="cot"${tipo === 'cot' ? ' selected' : ''}>Cotización</option><option value="oc"${tipo === 'oc' ? ' selected' : ''}>Orden de compra</option></select></label><label>Número<input name="numero" value="${esc(x.numero)}"></label><label>Fecha<input name="fecha" type="date" required value="${esc(x.fecha)}"></label>
-    <label>Hospital<input name="hospital" list="hospitales" required value="${esc(x.hospital)}"></label><label>Empresa<input name="empresa" list="empresas" value="${esc(x.empresa || '')}" placeholder="Utilitarios Médicos S.A.C. / Sanex Peruana S.A.C. / Sáenz"></label><label>Total S/ con IGV<input name="total" type="number" step="0.01" min="0.01" required value="${x.total || ''}"></label>
+    <label>Hospital<input name="hospital" list="hospitales" required value="${esc(x.hospital)}"></label><label>Empresa<input name="empresa" list="empresas" value="${esc(x.empresa || '')}" placeholder="Nombre de la empresa que vende"></label><label>Total S/ con IGV<input name="total" type="number" step="0.01" min="0.01" required value="${x.total || ''}"></label>
     <div class="acciones"><button class="p" value="ok">Guardar</button><button value="no" formnovalidate>Cancelar</button>${nuevo ? '' : `<button class="peligro" value="borrar" formnovalidate>${x.ruta ? 'No contar este archivo' : 'Eliminar'}</button>`}</div></form>`;
   d.returnValue = '';
   d.onclose = async () => {
@@ -853,6 +866,7 @@ const acciones = {
   limpiar: () => { anio = mes = hosp = 'todos'; empresa = 'todas'; pintar(); },
   limpiarPrecios: () => { busca = pDesde = pHasta = ''; anio = mes = hosp = 'todos'; empresa = 'todas'; pOrden = 'nueva'; pintar(); },
   nuevaCot: () => editar(null, 'cot'), nuevaOC: () => editar(null, 'oc'), excel, imprimir: () => print(),
+  propia: () => { aviso0 = ''; location.hash = '#mi-carpeta'; pintar(); },
   conectar: async () => {
     if (ocupado) return decir('Espera a que termine la lectura actual.');
     let h; try { h = await showDirectoryPicker({ id: 'cotizaciones', mode: 'read' }); } catch (e) { if (e.name !== 'AbortError') decir('Chrome no permitió abrir esa carpeta. Elige la carpeta donde están los PDF.'); return; }
