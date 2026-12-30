@@ -52,6 +52,7 @@ select option{background:#0f172a;color:#f1f5f9}
 .barra{width:100%;justify-content:center}.barra select{margin-left:4px;max-width:230px;background-color:rgba(255,255,255,.12);border-color:rgba(255,255,255,.28);color:#fff}.barra option{color:#f1f5f9;background:#0f172a}
 #estado,.nota{background:var(--aviso);color:var(--avisot);border:1px solid rgba(245,158,11,.25);border-radius:14px;padding:12px 16px;margin:12px 0;backdrop-filter:blur(10px)}
 .nota .t{color:inherit;font-weight:600}
+.clasificar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 0;overflow-wrap:anywhere}.clasificar b{flex:1 1 220px}
 #estado{background:rgba(59,130,246,.16);color:#93c5fd;border-color:rgba(59,130,246,.3)}
 /* Tablas: encabezado y total fijos, y solo se desplazan las filas */
 .tabla{overflow:auto;max-height:74vh;background:var(--sup);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid var(--linea);border-radius:20px;box-shadow:0 16px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);animation:entra .35s ease}

@@ -13,7 +13,7 @@ const limpio = async x => {
   if (conPdf === '--pdf' && ruta) { fs.mkdirSync(docs, { recursive: true }); fs.writeFileSync(path.join(docs, id + '.bin'), await cifrar(fs.readFileSync(path.join(pdfs, ruta)))); r.pdf = true; n++; }
   return r;
 };
-const uso = x => !x.fuera && !x.ignorado, o = { fechaDatos: new Date().toISOString(), alias: {}, cotizaciones: [], ordenes: [] };
+const uso = x => !x.fuera && !x.ignorado && !x.dudosa, o = { fechaDatos: new Date().toISOString(), alias: {}, cotizaciones: [], ordenes: [] };
 for (const t of ['cotizaciones', 'ordenes']) for (const x of D[t].filter(uso)) o[t].push(await limpio(x));
 fs.writeFileSync(path.join(salida, 'datos.bin'), await cifrar(Buffer.from(JSON.stringify(o))));
 console.log(`${o.cotizaciones.length} cotizaciones, ${o.ordenes.length} órdenes, ${n} PDF`);

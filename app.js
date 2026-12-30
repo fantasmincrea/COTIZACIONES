@@ -1,11 +1,11 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, esOrden, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=24';
+import { leerLineas, leerCotizacion, leerOrden, clasificar, tipoDeCarpeta, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=26';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
 import { buscarFecha } from './fechas.js?v=15';
 import { prepararVisor, verPDF } from './visor.js?v=13';
 import { crearExcel, celda, columna, dia } from './excel.js?v=13';
 import { clave, leerCompartido, hayCompartido, pdfCompartido } from './compartido.js?v=13';
-import { leerImagen } from './imagen.js?v=15';
+import { leerImagen } from './imagen.js?v=16';
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('./lib/pdf.worker.min.js', import.meta.url).href;
 
 const $ = s => document.querySelector(s);
@@ -16,7 +16,9 @@ const MES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','
 const nomMes = m => m ? MES[+m.slice(5) - 1] + ' ' + m.slice(0, 4) : 'Sin fecha';
 const fechaCorta = f => f ? f.split('-').reverse().join('/') : 'Sin fecha';
 const suma = (l, f) => Math.round(l.reduce((s, x) => s + (f(x) || 0), 0) * 100) / 100;
-const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {} });
+const vacio = () => ({ cotizaciones: [], ordenes: [], alias: {}, fallidos: {} });
+// Súbelos cuando cambie lector.js o imagen.js. Lo ya leído se vuelve a interpretar con el texto guardado, sin abrir otra vez los archivos
+const LECTOR = 23, OCR = 16;
 
 let D = vacio(), vista = 'resumen', anio = 'todos', mes = 'todos', hosp = 'todos', empresa = 'todas', est = 'todas', orden = 'nueva', busca = '', pDesde = '', pHasta = '', pOrden = 'nueva', tabla = 'hosp', columnaG = '', sube = false, ocupado = false;
 // En la vista compartida (link con clave) solo se mira: no se guarda ni se cambia nada
@@ -51,6 +53,9 @@ async function guardar() {
   try { await bd('readwrite', s => s.put(D, 'todo')); aviso.postMessage(1); }
   catch { decir('No se pudo guardar en este navegador. Revisa que no estés en modo incógnito.'); }
 }
+// El texto de cada archivo se guarda aparte: así una mejora de la página no obliga a releer la carpeta
+const textoDe = id => bd('readonly', s => s.get('texto|' + id)).catch(() => null);
+const guardarTexto = (id, t) => bd('readwrite', s => s.put(t, 'texto|' + id)).catch(e => console.warn(e));
 function decir(t) { const e = $('#estado'); e.textContent = t; e.hidden = !t; }
 function autoRelacionar() {
   if (lectura) return false;
@@ -75,7 +80,7 @@ function autoRelacionar() {
   const yaVinculada = o => o.desvinculada || k.estaRelacionada(o);
   const nuevas = relacionarOrdenes(ords(), k.vigentes, yaVinculada, k.actual);
   for (const a of nuevas) {
-    a.orden.cotId = a.cotId;
+    a.orden.cotId = a.cotId; a.orden.auto = true; a.orden.enlacePor = a.por || [];
     if (a.cots?.length) a.orden.cots = a.cots;
     else delete a.orden.cots;
     cambioAlgo = true;
@@ -85,7 +90,7 @@ function autoRelacionar() {
 
 // --- Cálculos ---
 // Lo que ya no está en la carpeta o se marcó como "no contar" se conserva, pero no se muestra ni se suma
-const activos = l => l.filter(x => !x.fuera && !x.ignorado);
+const activos = l => l.filter(x => !x.fuera && !x.ignorado && !x.dudosa);
 const cots = () => activos(D.cotizaciones), ords = () => activos(D.ordenes), todo = () => [...D.cotizaciones, ...D.ordenes];
 const grupo = c => c.numero ? `${claveEmpresa(c.empresa)}|${c.anio}|${c.numero}|${claveHospital(c.hospital)}` : c.id;
 function calcular() {
@@ -368,7 +373,7 @@ function verCotizaciones(k) {
   return estados([['todas', 'Todas'], ['si', 'Favorables'], ['no', 'Sin orden'], ['revisar', 'Por revisar']].map(([i, t]) => [i, t, base.filter(es[i]).length]), `${hosp !== 'todos' ? '<button data-a="renombrar">Corregir nombre del hospital</button>' : ''}<button data-a="nuevaCot">Agregar a mano</button>`) + herramientas(l) +
     (l.length ? `<div class="tabla lista"><table><thead><tr>${thL('Número', 'numero', 'numero')}${thL('Fecha', 'nueva', 'antigua')}${thL('Hospital', 'hospital', 'hospital')}${thL('Total', 'mayor', 'menor', 1)}<th>Estado</th><th></th></tr></thead><tbody>${l.map(c => {
       const v = k.esVigente(c);
-      return `<tr class="${v ? '' : 'vieja'}"><td class="num">${esc(c.numero || 'Sin número')}</td><td>${fechaCorta(c.fecha)}</td><td><b>${esc(c.hospital || 'Sin hospital')}</b> ${chipEmp(c)}<span class="mini arch" title="${esc(c.archivo)}">${esc(c.archivo)}</span>${c.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}${v ? '' : '<span class="mini">Versión anterior: no se suma</span>'}</td><td class="n">${S(c.total)}</td><td>${!v ? '–' : k.ganado.has(c.id) ? chip('Favorable', 'si') + `<span class="mini">${S(montoOC(k, c))}</span>` : chip('Sin orden')}</td>
+      return `<tr class="${v ? '' : 'vieja'}"><td class="num">${esc(c.numero || 'Sin número')}</td><td>${fechaCorta(c.fecha)}</td><td><b>${esc(c.hospital || 'Sin hospital')}</b> ${chipEmp(c)}<span class="mini arch" title="${esc(c.archivo + (c.clase ? '. Clasificada como cotización: ' + c.clase : ''))}">${esc(c.archivo)}</span>${c.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}${v ? '' : '<span class="mini">Versión anterior: no se suma</span>'}</td><td class="n">${S(c.total)}</td><td>${!v ? '–' : k.ganado.has(c.id) ? chip('Favorable', 'si') + `<span class="mini">${S(montoOC(k, c))}</span><span class="mini">OC ${esc([...new Set(k.ganado.get(c.id).map(x => x.o.numero || 'sin número'))].join(', '))}</span>` : chip('Sin orden')}</td>
       <td class="acc">${c.avisos.length ? `<button class="t" data-ok="${c.id}">Está bien</button>` : ''}${v ? '' : `<button class="t" data-usar="${c.id}">Usar esta</button>`}<button class="t" data-editar="${c.id}">Editar</button>${botonVer(c)}</td></tr>`;
     }).join('')}</tbody></table></div>` : `<p class="nada">No hay cotizaciones ${busca.trim() ? 'que coincidan con la búsqueda' : est === 'todas' ? 'en este periodo' : 'con este estado'}.</p>`);
 }
@@ -382,14 +387,14 @@ function verOrdenes(k) {
       const rels = k.enlaces(o); let rel;
       if (rels.length === 1) {
         const c = rels[0].c;
-        rel = `${chip('Relacionada', 'si')} ${esc(c.numero || 'Sin número')} · ${esc(c.hospital)}<span class="mini">${fechaCorta(c.fecha)} · ${S(c.total)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
+        rel = `${chip('Relacionada', 'si')} ${esc(c.numero || 'Sin número')} · ${esc(c.hospital)}<span class="mini">${fechaCorta(c.fecha)} · ${S(c.total)}</span>${o.auto && o.enlacePor?.length ? `<span class="mini">Unida sola: ${esc(o.enlacePor.join(', '))}</span>` : ''}<button class="t" data-soltar="${o.id}">Quitar relación</button>`;
       } else if (rels.length > 1) {
-        rel = `${chip(`Relacionada (${rels.length})`, 'si')} ${rels.map(r => `${esc(r.c.numero || 'Sin número')} (${S(r.monto)})`).join(' + ')}<span class="mini">${esc(rels[0].c.hospital)}</span><button class="t" data-soltar="${o.id}">Quitar relación</button>`;
+        rel = `${chip(`Relacionada (${rels.length})`, 'si')} ${rels.map(r => `${esc(r.c.numero || 'Sin número')} (${S(r.monto)})`).join(' + ')}<span class="mini">${esc(rels[0].c.hospital)}</span>${o.auto && o.enlacePor?.length ? `<span class="mini">Unida sola: ${esc(o.enlacePor.join(', '))}</span>` : ''}<button class="t" data-soltar="${o.id}">Quitar relación</button>`;
       } else {
         const s = lectura ? null : sugerir(o, k.vigentes)[0];
         rel = (s && s.p >= 5 ? `Sugerida: ${esc(s.c.numero)} · ${esc(s.c.hospital)}<span class="mini">${S(s.c.total)} · ${esc(s.por.join(', '))}</span><button class="t" data-rel="${o.id}" data-cot="${s.c.id}">Confirmar</button>` : chip('Sin relacionar', 'ojo')) + `<button class="t" data-buscar="${o.id}">Elegir cotización</button>`;
       }
-      return `<tr><td class="num">${esc(o.numero || 'Sin número')}</td><td>${fechaCorta(o.fecha)}</td><td><b>${esc(o.hospital || 'Sin hospital')}</b> ${chipEmp(o)}<span class="mini arch" title="${esc(o.archivo)}">${esc(o.archivo)}</span>${o.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}</td><td class="n">${S(o.total)}</td><td class="rel">${rel}</td><td class="acc">${o.avisos.length ? `<button class="t" data-ok="${o.id}">Está bien</button>` : ''}<button class="t" data-editar="${o.id}">Editar</button>${botonVer(o)}</td></tr>`;
+      return `<tr><td class="num">${esc(o.numero || 'Sin número')}</td><td>${fechaCorta(o.fecha)}</td><td><b>${esc(o.hospital || 'Sin hospital')}</b> ${chipEmp(o)}<span class="mini arch" title="${esc(o.archivo + (o.clase ? '. Clasificada como orden: ' + o.clase : ''))}">${esc(o.archivo)}</span>${o.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}</td><td class="n">${S(o.total)}</td><td class="rel">${rel}</td><td class="acc">${o.avisos.length ? `<button class="t" data-ok="${o.id}">Está bien</button>` : ''}<button class="t" data-editar="${o.id}">Editar</button>${botonVer(o)}</td></tr>`;
     }).join('')}</tbody></table></div>` : `<p class="nada">No hay órdenes ${busca.trim() ? 'que coincidan con la búsqueda' : est === 'todas' ? 'en este periodo' : 'con este estado'}.</p>`);
 }
 
@@ -511,16 +516,18 @@ function pintar() {
   $('#revision').textContent = textoRevision();
   $('#elegir').hidden = !puedeCarpeta || lectura || !!aviso0; document.body.classList.toggle('lectura', lectura); $('#elegir').title = carpeta ? `Carpeta actual: ${carpeta.name}` : ''; $('#descargar').hidden = !todos.length;
   document.querySelectorAll('nav button').forEach(b => b.toggleAttribute('aria-current', b.dataset.vista === vista));
-  $('#vista').innerHTML = { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes, productos: verProductos }[vista](k) + (vista === 'resumen' ? '' : ignorados());
+  $('#vista').innerHTML = porClasificar() + { resumen: verResumen, cotizaciones: verCotizaciones, ordenes: verOrdenes, productos: verProductos }[vista](k) + (vista === 'resumen' ? '' : ignorados());
   document.querySelectorAll('[data-w]').forEach(e => { e.style.width = e.dataset.w + '%'; });
   document.querySelectorAll('[data-h]').forEach(e => { e.style.height = e.dataset.h + '%'; });
   document.querySelectorAll('.tabla table').forEach(t => { const n = [...t.rows[0].cells].map(c => c.textContent); t.querySelectorAll('tbody td, tfoot td').forEach(c => { c.dataset.l = n[c.cellIndex]; }); });
   if (foco !== false) { $('#busca')?.focus({ preventScroll: true }); $('#busca')?.setSelectionRange(foco, foco); }
 }
-const cambio = async () => { pintar(); await guardar(); };
+// Mientras se leen archivos no se une nada: primero deben estar todos
+const cambio = async () => { if (!ocupado) autoRelacionar(); pintar(); await guardar(); };
+const enlazar = (o, cotId) => { for (const c of ['cots', 'auto', 'enlacePor', 'desvinculada', 'cotId']) delete o[c]; if (cotId) o.cotId = cotId; else o.desvinculada = true; };
 
 // --- Lectura de PDF ---
-async function leer(f, tipo, progreso, ruta = '') {
+async function sacarTexto(f, progreso) {
   const bytes = async () => new Uint8Array(await f.arrayBuffer());
   const excel = esXlsx(f.name);
   let lineas = excel ? await leerLineasXlsx(await bytes()) : await leerLineas(pdfjs, await bytes()), imagen = false;
@@ -528,28 +535,60 @@ async function leer(f, tipo, progreso, ruta = '') {
     decir(`${progreso} Es una hoja escaneada: tarda unos segundos.`);
     try { lineas = await leerImagen(pdfjs, await bytes()); imagen = true; } catch (e) { console.warn('No se pudo leer la imagen', e); }
   }
-  const tipoCarpeta = /^ordenes de compra\//i.test(ruta) ? 'oc' : /^cotizaciones\//i.test(ruta) ? 'cot' : '';
-  tipo = tipo || tipoCarpeta;
-  const conocida = lineas.some(l => /cotizaci[oó]n/i.test(l.join(' ')));
-  const real = tipoCarpeta === 'oc' ? 'oc' : esOrden(lineas, f.name) ? 'oc' : conocida ? 'cot' : tipo || 'cot';
-  const x = (real === 'cot' ? leerCotizacion : leerOrden)(lineas, f.name, imagen, excel);
+  return { lineas, imagen, ocr: OCR };
+}
+// Del texto a los datos: clasifica el documento y saca número, fecha, hospital, empresa y total
+function interpretar(t, nombre, { ruta = '', tipo = '', manual = '' } = {}) {
+  const k = clasificar(t.lineas, nombre, ruta, tipo), real = manual || k.tipo || 'cot';
+  const x = (real === 'cot' ? leerCotizacion : leerOrden)(t.lineas, nombre, t.imagen, esXlsx(nombre));
   x.empresa = x.empresa || empresaDe('', ruta);
+  x.clase = manual ? 'lo elegiste tú' : k.por.join(', ');
+  x.dudosa = !manual && !k.tipo;
+  if (k.aviso && !manual) x.avisos.unshift(k.aviso);
   // Si el texto no trae una fecha clara, puede estar dentro de una imagen de la hoja
-  if (!excel && !x.fechaSegura && !imagen) {
-    try { const g = buscarFecha(await leerImagen(pdfjs, await bytes()), f.name); if (g.segura) { x.avisos = x.avisos.filter(a => !/fecha/i.test(a)); x.fecha = g.fecha; if (real === 'cot') x.anio ||= g.fecha.slice(0, 4); if (g.aviso) x.avisos.push(g.aviso); } } catch (e) { console.warn(e); }
-  }
-  if (real === 'cot' && !conocida && !tipo) x.avisos.unshift('No se reconoce como cotización ni como orden de compra');
+  if (t.extra && !x.fechaSegura) { const g = buscarFecha(t.extra, nombre); if (g.segura) { x.avisos = x.avisos.filter(a => !/fecha/i.test(a)); x.fecha = g.fecha; x.fechaSegura = true; if (real === 'cot') x.anio ||= g.fecha.slice(0, 4); if (g.aviso) x.avisos.push(g.aviso); } }
   x.hospital = D.alias[claveHospital(x.hospital)] || x.hospital;
-  if (real === 'oc' && x.numero && ords().some(o => o.archivo !== f.name && o.numero === x.numero && claveHospital(o.hospital) === claveHospital(x.hospital)))
+  if (real === 'oc' && x.numero && ords().some(o => o.archivo !== nombre && o.numero === x.numero && claveHospital(o.hospital) === claveHospital(x.hospital)))
     x.avisos.push('Puede estar repetida: hay otra orden con el mismo número');
   return { x, real };
+}
+async function leer(f, progreso, op = {}, guardado = null) {
+  const t = guardado || await sacarTexto(f, progreso); let res = interpretar(t, f.name, op);
+  if (!esXlsx(f.name) && !res.x.fechaSegura && !t.imagen && !t.extra) {
+    try { t.extra = await leerImagen(pdfjs, new Uint8Array(await f.arrayBuffer())); } catch (e) { console.warn(e); t.extra = []; }
+    res = interpretar(t, f.name, op);
+  }
+  return { ...res, t };
 }
 function anotar({ x, real }, previo, datos) {
   const destino = real === 'cot' ? D.cotizaciones : D.ordenes, otra = real === 'cot' ? D.ordenes : D.cotizaciones;
   if (previo) {
+    // La unión automática se vuelve a buscar con los datos nuevos; la que eligió la persona se respeta
+    if (previo.auto) for (const c of ['cotId', 'cots', 'auto', 'enlacePor']) delete previo[c];
     Object.assign(previo, x, datos);
     if (otra.includes(previo)) { otra.splice(otra.indexOf(previo), 1); destino.push(previo); }
-  } else destino.push({ ...x, ...datos, id: crypto.randomUUID(), alta: Date.now() });
+    return previo;
+  }
+  const nuevo = { ...x, ...datos, id: crypto.randomUUID(), alta: Date.now() };
+  destino.push(nuevo); return nuevo;
+}
+// Lo que la página no pudo clasificar no se suma en ningún total hasta que la persona elige
+async function clasificarA(id, tipo) {
+  const x = todo().find(y => y.id === id); if (!x) return;
+  const t = await textoDe(id), datos = { tipoManual: tipo, dudosa: false };
+  if (t) anotar(interpretar(t, x.archivo, { ruta: x.ruta, manual: tipo }), x, datos);
+  else {
+    Object.assign(x, datos);
+    const de = tipo === 'oc' ? D.cotizaciones : D.ordenes, i = de.indexOf(x);
+    if (i >= 0) { de.splice(i, 1); (tipo === 'oc' ? D.ordenes : D.cotizaciones).push(x); }
+  }
+  await cambio();
+}
+function porClasificar() {
+  if (lectura) return '';
+  const l = todo().filter(x => x.dudosa && !x.fuera && !x.ignorado), malos = Object.entries(D.fallidos).filter(([, f]) => f.n >= 3).map(([ruta]) => ruta.split('/').pop());
+  return (l.length ? `<div class="nota"><strong>${plural(l.length, 'archivo por clasificar', 'archivos por clasificar')}.</strong> No parecen cotización ni orden de compra. No se suman hasta que elijas.${l.map(x => `<p class="clasificar"><b>${esc(x.archivo)}</b> <button data-clase="cot" data-id="${x.id}">Es cotización</button> <button data-clase="oc" data-id="${x.id}">Es orden de compra</button> <button data-clase="no" data-id="${x.id}">No contar</button> ${botonVer(x)}</p>`).join('')}</div>` : '')
+    + (malos.length ? `<p class="nota">No se ${malos.length > 1 ? 'pudieron' : 'pudo'} leer: ${esc(malos.join(', '))}. <button class="t" data-a="reintentar">Intentar otra vez</button></p>` : '');
 }
 async function cargar(files, tipo) {
   if (ocupado) return decir('Espera a que termine la carga actual.');
@@ -561,7 +600,7 @@ async function cargar(files, tipo) {
     for (const [i, f] of pdfs.entries()) {
       const p = `Leyendo ${i + 1} de ${pdfs.length}: ${f.name}.`, huella = f.name + '|' + f.size; decir(p);
       if (todo().some(x => x.huella === huella)) { rep++; continue; }
-      try { anotar(await leer(f, tipo, p), null, { huella }); bien++; } catch { mal.push(f.name); }
+      try { const l = await leer(f, p, { tipo }), x = anotar(l, null, { huella, lector: LECTOR }); await guardarTexto(x.id, l.t); bien++; } catch { mal.push(f.name); }
     }
   } finally { ocupado = false; }
   await cambio();
@@ -569,7 +608,7 @@ async function cargar(files, tipo) {
 }
 
 // --- Carpeta vigilada ---
-const puedeCarpeta = 'showDirectoryPicker' in window, fallidos = new Map();
+const puedeCarpeta = 'showDirectoryPicker' in window;
 async function listar(dir, base = '') {
   const l = [];
   for await (const h of dir.values()) {
@@ -577,7 +616,7 @@ async function listar(dir, base = '') {
       if (!base && (h.name === '_pdfs' || h.name === 'pagina-cotizaciones')) continue;
       l.push(...await listar(h, base + h.name + '/'));
     }
-    else if (/\.(pdf|xlsx)$/i.test(h.name)) l.push({ ruta: base + h.name, h });
+    else if (/\.(pdf|xlsx)$/i.test(h.name) && !h.name.startsWith('~$')) l.push({ ruta: base + h.name, h });
   }
   return l;
 }
@@ -606,7 +645,7 @@ async function revisar() {
   await navigator.locks.request('revisar-carpeta', { ifAvailable: true }, async turno => { if (turno) await revisarCarpeta(); });
 }
 async function revisarCarpeta() {
-  ocupado = true; let nuevos = 0, cambiados = 0, movio = false;
+  ocupado = true; let nuevos = 0, cambiados = 0, mejorados = 0, movio = false;
   try {
     await traer();
     const [lista, pdfsOcultos] = await Promise.all([listar(carpeta), listarPdfsOcultos()]);
@@ -624,30 +663,51 @@ async function revisarCarpeta() {
       if (!f) continue;
       const pdfEsperado = esXlsx(f.name) ? '_pdfs/' + ruta.replace(/\.xlsx$/i, '.pdf') : '';
       const pdfRuta = pdfEsperado && pdfsOcultos.has(pdfEsperado) ? pdfEsperado : '';
-      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: 21, ...(pdfRuta ? { pdfRuta } : {}) };
-      let x = porRuta.get(ruta);
+      const datos = { ruta, peso: f.size, fechaArchivo: f.lastModified, huella: f.name + '|' + f.size, fuera: false, lector: LECTOR, ...(pdfRuta ? { pdfRuta } : {}) };
+      let x = porRuta.get(ruta), otraCarpeta = false;
       // Cargado antes a mano, o cambiado de nombre o de subcarpeta: se conserva lo corregido y lo relacionado
       if (!x) {
         x = todo().find(x => !x.ruta && x.huella === datos.huella) || todo().find(x => x.ruta && !rutas.has(x.ruta) && x.peso === f.size && x.fechaArchivo === f.lastModified);
-        if (x) { Object.assign(x, datos, { archivo: f.name }); if (!x.empresa) x.empresa = empresaDe('', ruta); movio = true; }
+        if (x) { otraCarpeta = !!x.ruta && tipoDeCarpeta(x.ruta) !== tipoDeCarpeta(ruta) && !x.manual && !x.tipoManual; Object.assign(x, datos, { archivo: f.name, lector: x.lector }); if (!x.empresa) x.empresa = empresaDe('', ruta); movio = true; }
       }
-      if (x && x.peso === f.size && x.fechaArchivo === f.lastModified && x.lector === 21) { if (x.fuera) { x.fuera = false; movio = true; } continue; }
-      const marca = f.size + '|' + f.lastModified, fallo = fallidos.get(ruta);
+      const marca = f.size + '|' + f.lastModified + '|' + LECTOR, fallo = D.fallidos[ruta], igual = x && x.peso === f.size && x.fechaArchivo === f.lastModified;
+      let t = null;
+      if (igual) {
+        if (x.fuera) { x.fuera = false; movio = true; }
+        if (x.lector === LECTOR && !otraCarpeta) continue;
+        // Cambió la página, no el archivo: se usa el texto guardado. Solo se abre de nuevo lo que tenía algo pendiente y no tiene texto guardado
+        const pendiente = x.avisos.length || !x.fecha || !x.numero || !x.hospital || !x.total;
+        t = x.manual ? null : await textoDe(x.id);
+        if (x.manual || (!t && !pendiente && !otraCarpeta)) { x.lector = LECTOR; movio = true; continue; }
+        if (t && t.ocr !== OCR && pendiente && (t.imagen || t.extra)) t = null;
+      }
       if (fallo?.marca === marca && fallo.n >= 3) continue;
-      leerlos.push({ f, x, datos, marca });
+      leerlos.push({ f, x, datos, marca, igual, t });
     }
     for (const x of todo()) if (x.ruta && !rutas.has(x.ruta) && !x.fuera) { x.fuera = true; movio = true; }
-    for (const [i, { f, x, datos, marca }] of leerlos.entries()) {
-      const p = `Leyendo ${i + 1} de ${leerlos.length}: ${f.name}.`; decir(p);
-      try { anotar(await leer(f, null, p, datos.ruta), x, datos); x ? cambiados++ : nuevos++; fallidos.delete(datos.ruta); }
-      catch { const a = fallidos.get(datos.ruta); fallidos.set(datos.ruta, { marca, n: a?.marca === marca ? a.n + 1 : 1 }); }
-      if (i % 10 === 9) await cambio();
+    for (const ruta in D.fallidos) if (!rutas.has(ruta)) { delete D.fallidos[ruta]; movio = true; }
+    for (const [i, { f, x, datos, marca, igual, t }] of leerlos.entries()) {
+      const p = `Leyendo ${i + 1} de ${leerlos.length}: ${f.name}.`; if (!t) decir(p);
+      try {
+        datos.sha = t && x?.sha || [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
+        // Solo cambió la fecha del archivo (una copia o un "guardar" sin cambios): no hace falta leerlo
+        if (x && !igual && x.sha === datos.sha && x.lector === LECTOR) { Object.assign(x, datos); movio = true; continue; }
+        const l = await leer(f, p, { ruta: datos.ruta, manual: x?.tipoManual || '' }, t);
+        if (x && !igual) delete x.manual;
+        const y = anotar(l, x, datos);
+        await guardarTexto(y.id, l.t);
+        if (!x) nuevos++; else if (igual) mejorados++; else cambiados++;
+        delete D.fallidos[datos.ruta];
+      } catch (e) { console.warn(f.name, e); const a = D.fallidos[datos.ruta]; D.fallidos[datos.ruta] = { marca, n: a?.marca === marca ? a.n + 1 : 1 }; movio = true; }
+      // Se guarda cada archivo: si se cierra la página a la mitad, sigue donde quedó
+      if (!t || i % 25 === 24) await guardar();
+      if (i % 10 === 9) pintar();
     }
     ultima = new Date();
-    if (autoRelacionar()) movio = true;
-    if (nuevos || cambiados || movio) await cambio();
-    const malos = [...fallidos.keys()].filter(r => rutas.has(r));
-    if (leerlos.length) decir([nuevos && `${nuevos} ${nuevos > 1 ? 'archivos nuevos' : 'archivo nuevo'}.`, cambiados && `${cambiados} ${cambiados > 1 ? 'actualizados' : 'actualizado'}.`, malos.length && `No se pudieron leer: ${malos.join(', ')}.`].filter(Boolean).join(' '));
+    // Con todo leído, cada orden busca su cotización; también las órdenes antiguas cuando llega una cotización nueva
+    if (nuevos || cambiados || mejorados || movio) { autoRelacionar(); pintar(); await guardar(); }
+    const malos = Object.keys(D.fallidos).map(r => r.split('/').pop());
+    if (leerlos.length) decir([nuevos && `${nuevos} ${nuevos > 1 ? 'archivos nuevos' : 'archivo nuevo'}.`, cambiados && `${cambiados} ${cambiados > 1 ? 'actualizados' : 'actualizado'}.`, mejorados && `${mejorados} revisados con la nueva versión.`, malos.length && `No se pudieron leer: ${malos.join(', ')}.`].filter(Boolean).join(' '));
   } catch (e) {
     console.warn(e);
     if (e.name === 'NotAllowedError') permiso = false; else decir('No se pudo leer la carpeta. Comprueba que siga en el mismo lugar.');
@@ -656,7 +716,7 @@ async function revisarCarpeta() {
   $('#revision').textContent = textoRevision();
 }
 async function usarCarpeta(h) {
-  carpeta = h; permiso = true; ultima = null; fallidos.clear();
+  carpeta = h; permiso = true; ultima = null; D.fallidos = {}; await guardar();
   await bd('readwrite', s => s.put(h, 'carpeta')); pintar(); await revisar();
 }
 
@@ -678,7 +738,8 @@ function editar(x, tipo) {
     else if (d.returnValue === 'borrar' && confirm('¿Eliminar este registro? No se puede deshacer.')) quitar();
     else if (d.returnValue === 'ok') {
       const f = new FormData(d.querySelector('form'));
-      Object.assign(x, { numero: f.get('numero').trim(), fecha: f.get('fecha'), hospital: f.get('hospital').trim(), empresa: (f.get('empresa') || '').trim(), total: Number(f.get('total')), avisos: [] });
+      Object.assign(x, { numero: f.get('numero').trim(), fecha: f.get('fecha'), hospital: f.get('hospital').trim(), empresa: (f.get('empresa') || '').trim(), total: Number(f.get('total')), avisos: [], manual: true, dudosa: false });
+      if (f.get('tipo') !== tipo) x.tipoManual = f.get('tipo');
       x.anio = x.anio || x.fecha.slice(0, 4);
       if (f.get('tipo') !== tipo) quitar();
       if (nuevo || f.get('tipo') !== tipo) (f.get('tipo') === 'cot' ? D.cotizaciones : D.ordenes).push(x);
@@ -706,9 +767,7 @@ function elegirCot(o) {
   d.onclose = async () => {
     if (d.returnValue === 'ok' && sel.value) {
       const ord = alDia(o);
-      ord.cotId = sel.value;
-      delete ord.cots;
-      delete ord.desvinculada;
+      enlazar(ord, sel.value);
       await cambio();
     }
   };
@@ -771,6 +830,7 @@ const acciones = {
     await usarCarpeta(h);
   },
   permitir: async () => { if (await carpeta.requestPermission({ mode: 'read' }) === 'granted') { permiso = true; pintar(); await revisar(); } },
+  reintentar: async () => { if (ocupado) return decir('Espera a que termine la lectura actual.'); D.fallidos = {}; await guardar(); await revisar(); },
   contar: async () => { for (const x of todo()) x.ignorado = false; await cambio(); },
   renombrar: async () => {
     const viejo = hosp, n = prompt('Nombre correcto. Si ya existe, ambos hospitales se unen:', $('#hospital').selectedOptions[0].text);
@@ -783,7 +843,7 @@ const acciones = {
 };
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.closest('dialog')) return;
-  if (lectura && b.matches('[data-editar],[data-ok],[data-usar],[data-rel],[data-soltar],[data-buscar],[data-elegir],[data-a]:not([data-a=excel]):not([data-a=imprimir]):not([data-a=limpiar])')) return;
+  if (lectura && b.matches('[data-editar],[data-ok],[data-usar],[data-rel],[data-soltar],[data-buscar],[data-clase],[data-elegir],[data-a]:not([data-a=excel]):not([data-a=imprimir]):not([data-a=limpiar])')) return;
   const t = b.dataset, oc = id => D.ordenes.find(o => o.id === id), cot = id => D.cotizaciones.find(c => c.id === id);
   if (t.vista) cambiarVista(t.vista);
   else if (t.tabla) { tabla = t.tabla; columnaG = ''; pintar(); }
@@ -799,10 +859,12 @@ document.addEventListener('click', async e => {
   else if ('mes' in t) { anio = t.mes.slice(0, 4); mes = t.mes.slice(5) || 'todos'; tabla = 'hosp'; pintar(); }
   else if (t.ver) verDoc(cot(t.ver) || oc(t.ver));
   else if (t.editar) editar(cot(t.editar) || oc(t.editar), cot(t.editar) ? 'cot' : 'oc');
-  else if (t.ok) { (cot(t.ok) || oc(t.ok)).avisos = []; await cambio(); }
+  else if (t.ok) { Object.assign(cot(t.ok) || oc(t.ok), { avisos: [], manual: true }); await cambio(); }
   else if (t.usar) { cot(t.usar).preferida = Date.now(); await cambio(); }
-  else if (t.rel) { const o = oc(t.rel); o.cotId = t.cot; delete o.cots; delete o.desvinculada; await cambio(); }
-  else if (t.soltar) { const o = oc(t.soltar); delete o.cotId; delete o.cots; o.desvinculada = true; await cambio(); }
+  else if (t.rel) { enlazar(oc(t.rel), t.cot); await cambio(); }
+  else if (t.soltar) { enlazar(oc(t.soltar), ''); await cambio(); }
+  else if (t.clase === 'no') { todo().find(x => x.id === t.id).ignorado = true; await cambio(); }
+  else if (t.clase) await clasificarA(t.id, t.clase);
   else if (t.prod !== undefined) { busca = t.prod; pintar(); }
   else if (t.buscar) elegirCot(oc(t.buscar));
 });
@@ -844,7 +906,7 @@ if (clave()) {
 addEventListener('hashchange', () => location.reload());
 if (!lectura) navigator.storage?.persist?.();
 prepararVisor(pdfjs);
-if (autoRelacionar()) await guardar();
+if (!lectura && autoRelacionar()) await guardar();
 pintar();
 (async function vigilar() { await revisar(); setTimeout(vigilar, 15000); })();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) revisar(); });

@@ -46,61 +46,188 @@ function agruparRuns(indices, gap = 4) {
   return runs;
 }
 
-// La fecha de las órdenes SIGA está en casillas: se amplía, se borran los bordes y se agrega margen blanco.
+// Detecta el ángulo de inclinación de la caja usando proyección horizontal de píxeles oscuros (inmune a bboxes de OCR).
+function detectarAnguloCaja(src) {
+  const W = src.width, H = src.height;
+  const g = src.getContext('2d', { willReadFrequently: true });
+  const d = g.getImageData(0, 0, W, H).data;
+  const pts = [];
+  for (let j = 0; j < H; j++) {
+    for (let i = 0; i < W; i++) {
+      const k = (j * W + i) * 4;
+      if (d[k] + d[k + 1] + d[k + 2] < 495) pts.push(i - W / 2, j - H / 2);
+    }
+  }
+  if (pts.length < 160) return 0;
+  let bestAng = 0, bestScore = -1;
+  const maxBins = H + W;
+  const bins = new Int32Array(maxBins);
+  const off = Math.floor(maxBins / 2);
+  const minBin = Math.max(30, Math.round(W * 0.25));
+  for (let deg = -5; deg <= 5; deg += 0.25) {
+    const rad = deg * Math.PI / 180, ca = Math.cos(-rad), sa = Math.sin(-rad);
+    bins.fill(0);
+    for (let p = 0; p < pts.length; p += 2) {
+      const y = Math.round(pts[p] * sa + pts[p + 1] * ca) + off;
+      if (y >= 0 && y < maxBins) bins[y]++;
+    }
+    let score = 0;
+    for (let b = 0; b < maxBins; b++) { const v = bins[b]; if (v > minBin) score += v * v; }
+    if (score > bestScore) { bestScore = score; bestAng = rad; }
+  }
+  return bestAng;
+}
+
+function binarizarCanvas(src, umbral) {
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, 0, 0);
+  const img = g.getImageData(0, 0, c.width, c.height), d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const gray = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+    const v = gray < umbral ? 0 : 255;
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+// La fecha de las órdenes SIGA está en una caja de 2 filas ("Dia | Mes | Año" / "DD | MM | YYYY").
+// Recortamos la caja COMPLETA, la enderezamos por proyección de líneas, aislamos la fila inferior y las 3 celdas.
 async function fechaEnCasillas(w, pagina, palabras, escala, ancho, alto) {
-  const cab = palabras.filter(p => p.bbox.y1 < alto * 0.25 && p.bbox.x0 > ancho * 0.6);
-  const anio = cab.find(p => /a[ñnh][oa]/i.test(p.text));
-  const a = anio || cab.find(p => /\bmes\b/i.test(p.text));
-  if (!a) return [];
-  const z = 3, off = anio ? 0.125 : 0.09;
-  const x = Math.max(0, a.bbox.x1 - ancho * off), y = Math.max(0, a.bbox.y1 - alto * 0.001);
-  const c = document.createElement('canvas'); c.width = Math.round(ancho * 0.145 * z); c.height = Math.round(alto * 0.023 * z);
-  const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-  await pagina.render({ canvasContext: g, viewport: pagina.getViewport({ scale: escala * z, offsetX: -x * z, offsetY: -y * z }), intent: 'print' }).promise;
+  const maxAnio = new Date().getFullYear() + 1;
+  const anioOk = y => y >= 2015 && y <= maxAnio;
+  const cab = palabras.filter(p => p.bbox.y1 < alto * 0.25 && p.bbox.x0 > ancho * 0.55);
+  const anio = cab.find(p => /a[ñnh][oa]/i.test(limpiar(p.text)));
+  const mes = cab.find(p => /^(?:mes|ies|es)$/i.test(limpiar(p.text)));
+  const diaW = cab.find(p => /^(?:d[ií]a|g[ií]a|b[ií]a)$/i.test(limpiar(p.text)));
+  const hallados = [diaW, mes, anio].filter(Boolean);
+
+  const z = 3;
+  let x, y, cropW, cropH;
+  if (hallados.length) {
+    const minY0 = Math.min(...hallados.map(h => h.bbox.y0));
+    const maxY1 = Math.max(...hallados.map(h => h.bbox.y1));
+    const rightRef = anio ? anio.bbox.x1 : mes ? mes.bbox.x1 + ancho * 0.045 : diaW.bbox.x1 + ancho * 0.09;
+    const leftRef = diaW ? diaW.bbox.x0 : rightRef - ancho * 0.115;
+    x = Math.max(0, leftRef - ancho * 0.02);
+    y = Math.max(0, minY0 - alto * 0.015);
+    cropW = Math.max(ancho * 0.15, (rightRef - leftRef) + ancho * 0.045);
+    cropH = Math.max(alto * 0.058, (maxY1 - minY0) + alto * 0.04);
+  } else {
+    // Respaldo cuando "Dia Mes Año" no se leyó (ej. OC 915): anclar a la derecha del número de OC
+    const ocNum = cab.find(p => /^0{2,}\d{2,6}$/.test(limpiar(p.text)));
+    if (ocNum) {
+      x = Math.max(0, ocNum.bbox.x1 - ancho * 0.005);
+      y = Math.max(0, ocNum.bbox.y0 + alto * 0.005);
+      cropW = ancho * 0.16;
+      cropH = alto * 0.075;
+    } else {
+      x = Math.max(0, ancho * 0.72);
+      y = Math.max(0, alto * 0.045);
+      cropW = ancho * 0.22;
+      cropH = alto * 0.085;
+    }
+  }
+  cropW = Math.min(ancho - x, cropW);
+  cropH = Math.min(alto - y, cropH);
+
+  // Primero renderizar a escala 1 para estimar ángulo rápido (5 ms)
+  const estC = document.createElement('canvas');
+  estC.width = Math.max(1, Math.round(cropW));
+  estC.height = Math.max(1, Math.round(cropH));
+  const estG = estC.getContext('2d', { willReadFrequently: true });
+  estG.fillStyle = '#fff'; estG.fillRect(0, 0, estC.width, estC.height);
+  await pagina.render({ canvasContext: estG, viewport: pagina.getViewport({ scale: escala, offsetX: -x, offsetY: -y }), intent: 'print' }).promise;
+  const ang = detectarAnguloCaja(estC);
+  estC.width = estC.height = 0;
+
+  // Renderizar recorte completo en alta resolución (z=3) y enderezar
+  const rawC = document.createElement('canvas');
+  rawC.width = Math.max(1, Math.round(cropW * z));
+  rawC.height = Math.max(1, Math.round(cropH * z));
+  const rg = rawC.getContext('2d', { willReadFrequently: true });
+  rg.fillStyle = '#fff'; rg.fillRect(0, 0, rawC.width, rawC.height);
+  await pagina.render({ canvasContext: rg, viewport: pagina.getViewport({ scale: escala * z, offsetX: -x * z, offsetY: -y * z }), intent: 'print' }).promise;
+
+  const c = document.createElement('canvas'); c.width = rawC.width; c.height = rawC.height;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  if (Math.abs(ang) > 0.002) {
+    g.save();
+    g.translate(c.width / 2, c.height / 2);
+    g.rotate(-ang);
+    g.translate(-c.width / 2, -c.height / 2);
+    g.drawImage(rawC, 0, 0);
+    g.restore();
+  } else {
+    g.drawImage(rawC, 0, 0);
+  }
+  rawC.width = rawC.height = 0;
+
   const W = c.width, H = c.height, d = g.getImageData(0, 0, W, H).data;
   const negro = (i, j) => { const k = (j * W + i) * 4; return (d[k] + d[k + 1] + d[k + 2]) < 495; };
 
-  // 1) Ubicar bordes horizontales (superior e inferior) antes de buscar divisores verticales
-  let yTop = -1, yBot = -1;
+  // 1) Detectar rayas horizontales y elegir la última franja que tenga exactamente 3 celdas verticales (fila DD | MM | YYYY)
+  const hLines = [];
   for (let j = 0; j < H; j++) {
     let n = 0; for (let i = 0; i < W; i++) n += negro(i, j);
-    if (n > W * 0.32) {
-      if (j < H * 0.28) yTop = j;
-      else if (j > H * 0.35 && yBot < 0) yBot = j;
+    if (n > W * 0.36) hLines.push(j);
+  }
+  const hRuns = agruparRuns(hLines, 6);
+  const medirVerticales = (a0, b0) => {
+    const bh = Math.max(1, b0 - a0);
+    const cols = [];
+    for (let i = 0; i < W; i++) {
+      let n = 0; for (let j = a0; j < b0; j++) n += negro(i, j);
+      if (n > bh * 0.58) cols.push(i);
+    }
+    const vr = agruparRuns(cols, 6);
+    const cds = [];
+    if (vr.length >= 4) {
+      for (let k = 0; k < vr.length - 1; k++) {
+        const x0 = vr[k][1] + 5, x1 = vr[k + 1][0] - 4;
+        if (x1 - x0 > W * 0.08) cds.push([x0, x1]);
+      }
+    }
+    return { vr, cds };
+  };
+
+  let bandTop = 0, bandBot = H, vRuns = [], celdas = [];
+  const pares = [];
+  for (let k = 1; k < hRuns.length; k++) {
+    const a0 = hRuns[k - 1][1] + 4, b0 = hRuns[k][0] - 4;
+    if (b0 - a0 >= H * 0.12 && b0 - a0 <= H * 0.48) {
+      pares.push({ a0, b0, ...medirVerticales(a0, b0) });
     }
   }
-  const bandTop = yTop >= 0 ? Math.min(H - 1, yTop + 3) : 0;
-  const bandBot = yBot >= 0 ? Math.max(bandTop + 1, yBot - 4) : H;
-  const bandH = bandBot - bandTop;
+  const conTres = pares.filter(p => p.cds.length === 3);
+  if (conTres.length) {
+    const elegido = conTres[conTres.length - 1];
+    bandTop = elegido.a0; bandBot = elegido.b0; vRuns = elegido.vr; celdas = elegido.cds;
+  } else if (pares.length) {
+    const mejor = [...pares].sort((a, b) => b.vr.length - a.vr.length || b.a0 - a.a0)[0];
+    bandTop = mejor.a0; bandBot = mejor.b0; vRuns = mejor.vr; celdas = mejor.cds;
+  } else {
+    const m = medirVerticales(0, H);
+    vRuns = m.vr; celdas = m.cds;
+  }
+  const bandH = Math.max(1, bandBot - bandTop);
 
-  // 2) Borrar bordes horizontales (incluidas esquinas redondeadas inferiores)
+  // 2) Borrar bordes horizontales y verticales
   g.fillStyle = '#fff';
   if (bandTop > 0) g.fillRect(0, 0, W, bandTop);
   if (bandBot < H) g.fillRect(0, bandBot, W, H - bandBot);
-
-  // 3) Detectar bordes/divisores verticales solo dentro de [bandTop, bandBot)
-  const cols = [];
-  for (let i = 0; i < W; i++) {
-    let n = 0; for (let j = bandTop; j < bandBot; j++) n += negro(i, j);
-    if (n > bandH * 0.72) cols.push(i);
-  }
-  const vRuns = agruparRuns(cols, 5);
-  for (const [x0, x1] of vRuns) g.fillRect(Math.max(0, x0 - 3), 0, (x1 - x0) + 7, H);
+  for (const [x0, x1] of vRuns) g.fillRect(Math.max(0, x0 - 4), 0, (x1 - x0) + 9, H);
   if (vRuns.length >= 2) {
-    if (vRuns[0][1] < W * 0.35) g.fillRect(0, 0, vRuns[0][1] + 4, H);
+    g.fillRect(0, 0, vRuns[0][1] + 5, H);
     const ult = vRuns[vRuns.length - 1];
-    if (ult[0] > W * 0.65) g.fillRect(Math.max(0, ult[0] - 3), 0, W - Math.max(0, ult[0] - 3), H);
+    g.fillRect(Math.max(0, ult[0] - 4), 0, W - Math.max(0, ult[0] - 4), H);
   }
 
-  // 4) Copiar a un lienzo con margen blanco generoso (y separar casillas si se hallaron los 4 bordes)
-  const pad = 24, gap = 28;
-  const celdas = [];
-  if (vRuns.length >= 4) {
-    for (let k = 0; k < vRuns.length - 1; k++) {
-      const a0 = vRuns[k][1] + 4, b0 = vRuns[k + 1][0] - 3;
-      if (b0 - a0 > W * 0.1) celdas.push([a0, b0]);
-    }
-  }
+  // 3) Extraer las 3 celdas individuales (Día, Mes, Año) con amplio margen blanco
+  const pad = 28, gap = 36;
+  const cellCvs = [];
   const out = document.createElement('canvas');
   let og;
   if (celdas.length === 3) {
@@ -110,6 +237,10 @@ async function fechaEnCasillas(w, pagina, palabras, escala, ancho, alto) {
     let cx = pad;
     for (const [a0, b0] of celdas) {
       og.drawImage(c, a0, bandTop, b0 - a0, bandH, cx, pad, b0 - a0, bandH);
+      const cc = document.createElement('canvas'); cc.width = (b0 - a0) + pad * 2; cc.height = bandH + pad * 2;
+      const cg = cc.getContext('2d'); cg.fillStyle = '#fff'; cg.fillRect(0, 0, cc.width, cc.height);
+      cg.drawImage(c, a0, bandTop, b0 - a0, bandH, pad, pad, b0 - a0, bandH);
+      cellCvs.push(cc);
       cx += (b0 - a0) + gap;
     }
   } else {
@@ -119,20 +250,79 @@ async function fechaEnCasillas(w, pagina, palabras, escala, ancho, alto) {
   }
   c.width = c.height = 0;
 
+  const parseFecha = txt => {
+    const m = txt.match(/(?<!\d)([0-3]?\d)\s+([01]?\d)\s+(20\d{2})(?!\d)/);
+    if (!m) return '';
+    const dd = +m[1], mm = +m[2], yyyy = +m[3];
+    if (dd < 1 || dd > 31 || mm < 1 || mm > 12 || !anioOk(yyyy)) return '';
+    return `${String(dd).padStart(2, '0')} ${String(mm).padStart(2, '0')} ${yyyy}`;
+  };
+
   const lecturas = [];
-  await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789 ' });
+  await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789 ' });
   try {
-    for (const modo of ['6', '7', '11']) {
+    // 1) Si aislamos las 3 celdas exactas, leer cada una con varios umbrales (130 adelgaza tinta gruesa como "6" vs "8")
+    if (cellCvs.length === 3) {
+      const vistos = new Map();
+      for (const umbral of [0, 130, 165, 205]) {
+        const partes = [];
+        let confSum = 0;
+        for (const cc of cellCvs) {
+          const src = umbral ? binarizarCanvas(cc, umbral) : cc;
+          try {
+            const { data: res } = await w.recognize(src);
+            partes.push((res.text || '').replace(/\D+/g, ''));
+            confSum += res.confidence || 0;
+          } finally { if (umbral) src.width = src.height = 0; }
+        }
+        const f = parseFecha(partes.join(' '));
+        if (f) {
+          lecturas.push({ fecha: f, conf: (confSum / 3) + (umbral ? 0 : 5) });
+          const n = (vistos.get(f) || 0) + 1;
+          vistos.set(f, n);
+          if (n >= 2) break;
+        }
+      }
+    }
+    // 2) Leer la tira completa con los 3 modos clásicos
+    for (const modo of ['7', '6', '11']) {
       await w.setParameters({ tessedit_pageseg_mode: modo });
       const { data: res } = await w.recognize(out);
-      const m = res.text.match(/(?<!\d)(\d{2})\s+(\d{2})\s+(20\d{2})(?!\d)/);
-      if (m && +m[1] >= 1 && +m[1] <= 31 && +m[2] >= 1 && +m[2] <= 12) {
-        lecturas.push({ fecha: `${m[1]} ${m[2]} ${m[3]}`, conf: res.confidence || 0 });
+      const f = parseFecha(res.text);
+      if (f) lecturas.push({ fecha: f, conf: res.confidence || 0 });
+    }
+    // 3) Si aún no hay lectura válida, intentar suavizado/antialiasing (corrige escaneos pixelados 1-bit como "6" leído "8") y luego binarización
+    if (!lecturas.length) {
+      for (const blur of [2.5, 3, 2]) {
+        const sm = document.createElement('canvas'); sm.width = out.width; sm.height = out.height;
+        const sg = sm.getContext('2d'); sg.fillStyle = '#fff'; sg.fillRect(0, 0, sm.width, sm.height);
+        sg.filter = `blur(${blur}px)`; sg.drawImage(out, 0, 0);
+        try {
+          await w.setParameters({ tessedit_pageseg_mode: '7' });
+          const { data: res } = await w.recognize(sm);
+          const f = parseFecha(res.text);
+          if (f) lecturas.push({ fecha: f, conf: res.confidence || 0 });
+        } finally { sm.width = sm.height = 0; }
+      }
+    }
+    if (!lecturas.length) {
+      for (const umbral of [130, 170, 205]) {
+        const bw = binarizarCanvas(out, umbral);
+        try {
+          for (const modo of ['7', '6']) {
+            await w.setParameters({ tessedit_pageseg_mode: modo });
+            const { data: res } = await w.recognize(bw);
+            const f = parseFecha(res.text);
+            if (f) lecturas.push({ fecha: f, conf: res.confidence || 0 });
+          }
+        } finally { bw.width = bw.height = 0; }
+        if (lecturas.length) break;
       }
     }
     return lecturas;
   } finally {
     out.width = out.height = 0;
+    for (const cc of cellCvs) cc.width = cc.height = 0;
     await w.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' });
   }
 }
@@ -227,7 +417,8 @@ export async function leerImagen(pdfjs, data) {
     for (const p of paginas) await recuperarTablaEsSalud(w, p);
     const lecturasFecha = [];
     for (const p of paginas) {
-      if (p.filas.some(f => /orden de compra.*gu[ií]a/i.test(f.join(' ')))) {
+      const txtP = p.filas.map(f => f.join(' ')).join(' ');
+      if (/orden\s+de\s+compra/i.test(txtP) && (/gu[ií]a/i.test(txtP) || /exp\.?\s*siaf/i.test(txtP) || /unidad\s+ejecutora/i.test(txtP))) {
         lecturasFecha.push(...await fechaEnCasillas(w, p.pagina, p.words, p.escala, p.ancho, p.alto));
       }
     }
