@@ -1,6 +1,6 @@
 // Convierte el texto de un PDF en los datos de una cotización u orden de compra.
 import { buscarFecha } from './fechas.js?v=15';
-import { leerHospital } from './hospitales.js?v=1';
+import { leerHospital, conocido } from './hospitales.js?v=1';
 export const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
   .replace(/\b(?:ESSALUD\s+)?RED\s+(?:ASISTENCIAL|PRESTACIONAL)\b/g, 'ESSALUD')
@@ -569,7 +569,7 @@ export function sugerir(orden, cotizaciones) {
     return '';
   };
   const pal = s => new Set(claveHospital(s).split(' ').filter(p => p.length > 2 && !stop.has(p)));
-  const po = pal(orden.hospital), tipoO = tipoEnt(orden.hospital);
+  const conocidoO = conocido(orden.hospital), po = pal(orden.hospital), tipoO = tipoEnt(orden.hospital);
   const empO = claveEmpresa(orden.empresa);
   const mismasEmp = empO ? cotizaciones.filter(c => !claveEmpresa(c.empresa) || claveEmpresa(c.empresa) === empO) : cotizaciones;
   const totalUnico = orden.total ? mismasEmp.filter(c => cercaTotal(orden.total, c.total)).length === 1 : false;
@@ -581,7 +581,9 @@ export function sugerir(orden, cotizaciones) {
     if (empO && empC && empO !== empC) return { c, p: -99, por: ['empresa distinta'], itemsCubiertos: [], montoCubierto: 0, precios: 0 };
     let p = 0; const por = [];
     const tipoC = tipoEnt(c.hospital), distintaEnt = Boolean(tipoO && tipoC && tipoO !== tipoC);
-    const pc = pal(c.hospital), comunes = distintaEnt ? 0 : [...po].filter(x => pc.has(x)).length;
+    // Dos instituciones conocidas con nombre distinto no son "parecidas": San José no es José Casimiro Ulloa
+    const otroHosp = conocidoO && conocido(c.hospital) && claveHospital(orden.hospital) !== claveHospital(c.hospital) && !compraMinsa(orden, c);
+    const pc = pal(c.hospital), comunes = distintaEnt || otroHosp ? 0 : [...po].filter(x => pc.has(x)).length;
     const mismoHosp = Boolean(orden.hospital) && claveHospital(orden.hospital) === claveHospital(c.hospital) || compraMinsa(orden, c) || !distintaEnt && comunes > 0 && comunes >= Math.min(po.size, pc.size);
     if (mismoHosp) { p += 3; por.push('mismo hospital'); }
     else if (comunes) { p += 2; por.push('hospital parecido'); }
@@ -644,6 +646,9 @@ export function sugerir(orden, cotizaciones) {
     return { c, p, por, itemsCubiertos, montoCubierto, precios };
   }).sort((a, b) => b.p - a.p || b.montoCubierto - a.montoCubierto || (b.c.fecha || '').localeCompare(a.c.fecha || ''));
 }
+
+// Lo que se muestra como "Sugerida": mismo hospital y cotización anterior a la orden. Si no hay una así, no se propone nada
+export const sugerencia = (orden, cotizaciones) => sugerir(orden, cotizaciones).find(s => s.p >= 5 && s.por.includes('mismo hospital') && !(orden.fecha && s.c.fecha && s.c.fecha > orden.fecha)) || null;
 
 // Relaciona un conjunto de órdenes con cotizaciones vigentes:
 // 1) Coincidencia directa unívoca (p >= 6) o consolidación multi-cotización con ítems disjuntos.

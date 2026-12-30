@@ -1,5 +1,5 @@
 import * as pdfjs from './lib/pdf.min.js';
-import { leerLineas, leerCotizacion, leerOrden, clasificar, tipoDeCarpeta, sugerir, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, versionVigente, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=29';
+import { leerLineas, leerCotizacion, leerOrden, clasificar, tipoDeCarpeta, sugerir, sugerencia, relacionarOrdenes, claveHospital, sinTildes, versionDeArchivo, versionVigente, EMPRESAS, claveEmpresa, empresaDe } from './lector.js?v=30';
 import { leerLineasXlsx, leerHojaXlsx } from './xlsx.js?v=4';
 import { buscarFecha } from './fechas.js?v=15';
 import { prepararVisor, verPDF } from './visor.js?v=13';
@@ -391,8 +391,8 @@ function verOrdenes(k) {
       } else if (rels.length > 1) {
         rel = `${chip(`Relacionada (${rels.length})`, 'si')} ${rels.map(r => `${esc(r.c.numero || 'Sin número')} (${S(r.monto)})`).join(' + ')}<span class="mini">${esc(rels[0].c.hospital)}</span>${o.auto && o.enlacePor?.length ? `<span class="mini">Unida sola: ${esc(o.enlacePor.join(', '))}</span>` : ''}<button class="t" data-soltar="${o.id}">Quitar relación</button>`;
       } else {
-        const s = lectura ? null : sugerir(o, k.vigentes)[0];
-        rel = (s && s.p >= 5 ? `Sugerida: ${esc(s.c.numero)} · ${esc(s.c.hospital)}<span class="mini">${S(s.c.total)} · ${esc(s.por.join(', '))}</span><button class="t" data-rel="${o.id}" data-cot="${s.c.id}">Confirmar</button>` : chip('Sin relacionar', 'ojo')) + `<button class="t" data-buscar="${o.id}">Elegir cotización</button>`;
+        const s = lectura ? null : sugerencia(o, k.vigentes);
+        rel = (s ? `Sugerida: ${esc(s.c.numero)} · ${esc(s.c.hospital)}<span class="mini">${S(s.c.total)} · ${esc(s.por.join(', '))}</span><button class="t" data-rel="${o.id}" data-cot="${s.c.id}">Confirmar</button>` : chip('Sin relacionar', 'ojo')) + `<button class="t" data-buscar="${o.id}">Elegir cotización</button>`;
       }
       return `<tr><td class="num">${esc(o.numero || 'Sin número')}</td><td>${fechaCorta(o.fecha)}</td><td><b>${esc(o.hospital || 'Sin hospital')}</b> ${chipEmp(o)}<span class="mini arch" title="${esc(o.archivo + (o.clase ? '. Clasificada como orden: ' + o.clase : ''))}">${esc(o.archivo)}</span>${o.avisos.map(a => `<span class="mini av">⚠ ${esc(a)}</span>`).join('')}</td><td class="n">${S(o.total)}</td><td class="rel">${rel}</td><td class="acc">${o.avisos.length ? `<button class="t" data-ok="${o.id}">Está bien</button>` : ''}<button class="t" data-editar="${o.id}">Editar</button>${botonVer(o)}</td></tr>`;
     }).join('')}</tbody></table></div>` : `<p class="nada">No hay órdenes ${busca.trim() ? 'que coincidan con la búsqueda' : est === 'todas' ? 'en este periodo' : 'con este estado'}.</p>`);
