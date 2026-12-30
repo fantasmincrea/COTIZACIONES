@@ -406,7 +406,7 @@ const ORDENES_PRECIOS = {
 };
 
 function verProductos(k) {
-  if (lectura) return '<p class="nada">El buscador de precios por producto está disponible al abrir tu carpeta original en la PC.</p>';
+  if (lectura && !k.vigentes.some(c => c.items?.length)) return '<p class="nada">El buscador de precios por producto está disponible al abrir tu carpeta original en la PC.</p>';
   const q = sinTildes(busca).toUpperCase().trim().split(/\s+/).filter(Boolean);
   const nombresProd = new Set();
   const filas = [];
@@ -843,7 +843,7 @@ const acciones = {
 };
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.closest('dialog')) return;
-  if (lectura && b.matches('[data-editar],[data-ok],[data-usar],[data-rel],[data-soltar],[data-buscar],[data-clase],[data-elegir],[data-a]:not([data-a=excel]):not([data-a=imprimir]):not([data-a=limpiar])')) return;
+  if (lectura && b.matches('[data-editar],[data-ok],[data-usar],[data-rel],[data-soltar],[data-buscar],[data-clase],[data-elegir],[data-a]:not([data-a=excel]):not([data-a=imprimir]):not([data-a=limpiar]):not([data-a=limpiarPrecios])')) return;
   const t = b.dataset, oc = id => D.ordenes.find(o => o.id === id), cot = id => D.cotizaciones.find(c => c.id === id);
   if (t.vista) cambiarVista(t.vista);
   else if (t.tabla) { tabla = t.tabla; columnaG = ''; pintar(); }
