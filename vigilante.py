@@ -17,7 +17,7 @@ CASA, CLAVE = REPO / ".vigilante", REPO / ".clave-compartir"
 PUERTO = int(os.environ.get("VIGILANTE_PUERTO", 8797))  # fijo: el navegador guarda lo ya leído según la dirección
 CADA, QUIETO, TAREA = 10, 8, "Vigilante de Cotizaciones"
 OCULTO = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-CODIGO = ("app.js", "lector.js", "fechas.js", "imagen.js", "xlsx.js", "preparar-compartido.mjs")
+CODIGO = ("app.js", "lector.js", "hospitales.js", "fechas.js", "imagen.js", "xlsx.js", "preparar-compartido.mjs")
 
 
 def anotar(t):

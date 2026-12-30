@@ -1,5 +1,6 @@
 // Convierte el texto de un PDF en los datos de una cotización u orden de compra.
 import { buscarFecha } from './fechas.js?v=15';
+import { leerHospital } from './hospitales.js?v=1';
 export const sinTildes = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 export const claveHospital = s => sinTildes(s || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ')
   .replace(/\b(?:ESSALUD\s+)?RED\s+(?:ASISTENCIAL|PRESTACIONAL)\b/g, 'ESSALUD')
@@ -196,25 +197,31 @@ function buscarTotal(lineas, excel = false, suma = 0) {
   return cands[cands.length - 1];
 }
 const unirLista = l => l.length > 1 ? `${l.slice(0, -1).join(', ')} y ${l[l.length - 1]}` : l[0] || '';
-const nombrePropio = s => s.toLowerCase().replace(/(^|[\s.(-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase()).replace(/\b(De|Del|La|Y)\b/g, m => m.toLowerCase()).replace(/\b(Ii|Iii|Iv|Vi)\b/g, m => m.toUpperCase());
 
-function hospitalDeTexto(lineas) {
-  const i = lineas.findIndex(l => /^se[ñn]or(es)?\b/i.test(l[0]));
-  if (i >= 0) {
-    const mismo = l => l && /hospital|red |instituto|centro|clinica|direcci|essalud|sanidad/i.test(sinTildes(l.join(' ')));
-    if (mismo(lineas[i + 1])) return nombrePropio(lineas[i + 1].join(' ').replace(/\s*-\s*MINSA\b/i, ''));
+// Un monto queda probado por el propio documento: lo repite, cuadra con su IGV o lo escribe en letras
+const CIFRAS = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, veinte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90,
+  cien: 100, ciento: 100, doscientos: 200, trescientos: 300, cuatrocientos: 400, quinientos: 500, seiscientos: 600, setecientos: 700, ochocientos: 800, novecientos: 900 };
+function deLetras(texto) {
+  const r = [], pal = sinTildes(texto).toLowerCase().replace(/[^a-z0-9/]+/g, ' ').split(' ');
+  let tot = 0, act = 0, hay = false;
+  for (let i = 0; i < pal.length; i++) {
+    const p = pal[i], v = CIFRAS[p] ?? (/^dieci/.test(p) ? 10 + CIFRAS[p.slice(5)] : /^veinti/.test(p) ? 20 + CIFRAS[p.slice(6)] : NaN);
+    if (v) { act += v; hay = true; } else if (hay && p === 'mil') { tot += (act || 1) * 1000; act = 0; } else if (hay && /^millon(es)?$/.test(p)) { tot = (tot + act) * 1e6; act = 0; } else if (hay && p === 'y') continue;
+    else { const c = (p === 'con' ? pal[i + 1] || '' : p).match(/^(\d{2})\/100/); if (hay && c) r.push(tot + act + c[1] / 100); tot = act = 0; hay = false; }
   }
-  for (const l of lineas) {
-    const fila = l.join(' ').replace(/\s+/g, ' ').trim();
-    const m = fila.match(/\b((?:hospital|red\s+(?:asistencial|prestacional|de\s+salud)|instituto\s+nacional)\b[^|\n]{3,85})/i);
-    if (m) {
-      const nom = m[1].replace(/\s*-\s*MINSA\b/i, '').replace(/\s+(?:sito|av\.?|jr\.?|calle|atenci[oó]n|tel[eé]fono).*$/i, '').replace(/\s+[.,;:]+$/, '').trim();
-      if (nom.split(/\s+/).length >= 2 && nom.length >= 10) return nombrePropio(nom);
-    }
-  }
-  return '';
+  return r;
 }
-const hospitalDeArchivo = a => { const m = a.match(/^(\D.+?)\s*(?:\(\s*\d|\b\d{1,2}\s*,\s*\d{3}\b|\bO\s*\/?\s*C\s*\d)/i); return m ? m[1].replace(/\s+/g, ' ').trim() : ''; };
+function montoProbado(lineas, v) {
+  if (!v) return false;
+  const montos = lineas.flat().filter(s => esMonto(s)).map(numero).filter(Boolean), igual = (a, b, t = 0.011) => Math.abs(a - b) <= t;
+  return montos.filter(x => igual(x, v)).length >= 3 || montos.some(x => igual(x * 1.18, v, 0.03)) || deLetras(lineas.map(l => l.join(' ')).join(' ')).some(x => igual(x, v));
+}
+// Entre el número impreso y el del nombre del archivo: en una hoja escaneada, si solo cambia alguna cifra, vale el del nombre
+function elegirNumero(numDoc, numArch, texto, imagen) {
+  if (!numDoc || !numArch || numDoc === numArch || !imagen) return numDoc || numArch;
+  if (new RegExp(`(?<!\\d)0*${numArch}(?!\\d)`).test(texto)) return numArch;
+  return numDoc.length === numArch.length && [...numDoc].filter((c, i) => c !== numArch[i]).length <= 2 ? numArch : numDoc;
+}
 
 function aRomano(s) {
   if (!/^(?=[IVXL]+$)X{0,3}(?:IX|IV|V?I{0,3})$/i.test(s)) return 0;
@@ -305,8 +312,10 @@ export function cotizacionesCitadas(texto, archivo = '') {
 
 export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   const texto = lineas.map(l => l.join(' ')).join('\n'), avisos = [];
-  const m = texto.match(/(?:U\.?\s*M\.?|COTIZACI[OÓ]N)\s*Nro\.?\s*:?\s*(\d{1,2})\s*[-,.]\s*(\d{1,4})\s*-\s*(\d{4})/i);
-  const f = archivo.match(/\(\s*(\d{1,2})\s*[,.\-]\s*(\d{1,4})\s*\)/) || archivo.match(/\b(\d{1,2})\s*,\s*(\d{3,4})\b/);
+  const m = texto.match(/(?:U\.?\s*M\.?|COTIZACI[OÓ]N)\s*Nro\.?\s*:?\s*(\d{1,2})\s*[-,.]\s*(\d{1,4})\s*-\s*(\d{4})/i)
+    || texto.match(/(?:U\.?\s*M\.?|\bCOT(?:IZACI[OÓ]N)?\.?)\s*(?:N(?:ro)?\.?\s*[°ºo*]?\.?)?\s*:?\s*(\d{1,2})\s*[-,.]\s*(\d{3,4})\s*-\s*(20\d{2})\b/i);
+  // El número lleva coma y tres cifras: "12,133 (15.12)" es la 12,133 y no la 15,12, que es su fecha
+  const f = archivo.match(/\b(\d{1,2})\s*,\s*(\d{3,4})\b/) || archivo.match(/\(\s*(\d{1,2})\s*[.\-]\s*(\d{3,4})\s*\)/) || archivo.match(/\(\s*(\d{1,2})\s*[,\-]\s*(\d{1,2})\s*\)/);
   const fmtCot = r => r ? r[1].padStart(2, '0') + ',' + r[2].padStart(3, '0') : '';
   const numDoc = fmtCot(m), numArch = fmtCot(f), numeroCot = numDoc || numArch;
   const { fecha, aviso, segura } = buscarFecha(lineas, archivo);
@@ -327,12 +336,12 @@ export function leerCotizacion(lineas, archivo, imagen, excel = false) {
   }
   if (aviso) avisos.push(aviso);
   if (!numeroCot) avisos.push('No se encontró el número');
-  const hospital = hospitalDeArchivo(archivo) || hospitalDeTexto(lineas);
+  const hospital = leerHospital(lineas, archivo);
   if (!hospital) avisos.push('No se encontró el hospital');
   if (imagen && lineas.length >= 4) {
-    const numOk = Boolean(numDoc && (!numArch || numDoc === numArch));
+    const numOk = Boolean(numArch ? !numDoc || numDoc === numArch : numDoc);
     const fechaOk = Boolean(fecha && segura);
-    const totalOk = Boolean(total > 0 && escrito !== null && items.length > 0 && Math.abs(suma - escrito) <= tol && Math.abs(sumaCalc - escrito) <= tol);
+    const totalOk = Boolean(total > 0 && escrito !== null && items.length > 0 && Math.abs(suma - escrito) <= tol && Math.abs(sumaCalc - escrito) <= tol) || montoProbado(lineas, total);
     const porComprobar = [];
     if (numeroCot && !numOk) porComprobar.push('número');
     if (!fechaOk && !aviso) porComprobar.push('fecha');
@@ -396,6 +405,22 @@ function hospitalDeUnidadEjecutora(lineas) {
   return cands.sort((a, b) => b.length - a.length)[0] || '';
 }
 
+// En una hoja escaneada puede faltar la cantidad o el precio: con dos de los tres datos sale el otro. Solo vale si cuadra con el total del documento
+function productosIncompletos(lineas, total) {
+  const items = [], num = s => Number(s.replace(/,/g, '').replace(/\.$/, ''));
+  for (const l of lineas) {
+    const cod = l.findIndex(s => /^\d{11,13}$/.test(s)), um = l.findIndex(s => /^(?:UNIDAD|UND?|PAR|KIT|CAJA|FRASCO|ROLLO)$/i.test(s)), fin = l.length - 1;
+    if (cod < 0 || um < 0 || um < cod || !/^\d[\d,]*\.\d{2}$/.test(l[fin])) continue;
+    const monto = numero(l[fin]), pos = l.findIndex((s, i) => i > um && i < fin && /^\d+\.\d{4,6}$/.test(s)), precio = pos > 0 ? num(l[pos]) : 0;
+    const escrita = l.slice(cod + 1, um).filter(s => /^\d{1,3}(?:[,.]\d{3})*\.?$|^\d+\.?$/.test(s)).map(s => Number(s.replace(/[,.]/g, '')))[0] || 0;
+    const desc = l.slice(um + 1, pos > 0 ? pos : fin).join(' ').replace(/\s+\d{5,}$/, '').trim(), sacada = precio ? Math.round(monto / precio) : 0;
+    const cant = sacada && Math.abs(sacada * precio - monto) <= 0.02 ? sacada : escrita;
+    if (!cant || !/[a-z]{4}/i.test(desc)) continue;
+    items.push({ n: items.length + 1, cod: l[cod], desc, cant, precio: Math.round(monto / cant * 1e6) / 1e6, total: monto });
+  }
+  return items.length && Math.abs(items.reduce((t, i) => t + i.total, 0) - total) < 0.02 ? items : [];
+}
+
 export function leerOrden(lineas, archivo, imagen, excel = false) {
   const texto = sinTildes(lineas.map(l => l.join(' ')).join('\n')), avisos = [];
   const cab = texto.split('\n').slice(0, 12).join('\n');
@@ -408,7 +433,7 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
     || cab.match(/(?:DE\s+INTERNAMIENTO|MODULO\s+DE\s+LOGISTICA)[^\d\n]{0,40}(?:N\S{0,3}\s*)?(0{2,}\d{2,6})\b/i)
     || cab.split('\n').filter(l => !/\b(?:SIAF|IDENTIFICACI|RUC|CUADRO)\b/i.test(l)).join('\n').match(/\bN\s*[°ºo*"'ª?]\s*(0{2,}\d{2,6})\b/i);
   const mArch = archivo.match(/(?:\bO\s*\/?\s*C\b|COMPRA)[^\d]{0,8}(\d+)/i) || archivo.match(/(\d{3,})/);
-  const numDoc = normNum(mDoc?.[1]), numArch = normNum(mArch?.[1]), num = numDoc || numArch;
+  const numDoc = normNum(mDoc?.[1]), numArch = normNum(mArch?.[1]), num = elegirNumero(numDoc, numArch, texto, imagen);
   const expM = texto.match(/\bEXP(?:EDIENTE)?(?:\s+SGD)?(?!\s*\.?\s*SIAF)(?:[\s.:/\-]*N[°ºo*"”'ª?]?[\s.:/\-]*)?[\s.:/\-]*(\d{8,18}|\d{4,6}-\d{2})\b/i);
   const expediente = expM ? expM[1] : '';
   const ue = hospitalDeUnidadEjecutora(lineas);
@@ -424,18 +449,21 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
     const montos = lineas.flat().filter(s => esMonto(s)).map(numero).filter(Boolean);
     escrito = montos.filter(v => (!items.length || suma <= 0 || v >= suma - tol) && montos.filter(x => x === v).length >= 3).sort((a, b) => b - a)[0] ?? null;
   }
-  const total = escrito === null ? suma : escrito, { fecha, aviso, segura } = buscarFecha(lineas, archivo);
-  const hospital = red ? nombrePropio(red[0]) : ue ? nombrePropio(ue) : hospitalDeTexto(lineas) || hospitalDeArchivo(archivo);
+  // Si lo leído en TOTAL no se sostiene pero la suma de productos sí, vale la suma
+  if (imagen && escrito !== null && !montoProbado(lineas, escrito) && suma > 0 && montoProbado(lineas, suma)) escrito = suma;
+  const total = escrito === null ? suma : escrito, probado = montoProbado(lineas, total), { fecha, aviso, segura } = buscarFecha(lineas, archivo);
+  const hospital = leerHospital(lineas, archivo, { orden: true, ejecutora: essalud && red ? red[0] : ue, imagen });
+  if (imagen && !items.length && total) items.push(...productosIncompletos(lineas, total));
   if (lineas.length < 4) avisos.push('El PDF está escaneado: escribe los datos a mano');
   else {
     let avisoTotal = false;
     if (!total) { avisos.push('No se encontró el total'); avisoTotal = true; }
     else if (escrito === null) {
-      if (imagen || lineas.flat().filter(s => numero(s) === total).length < 3) {
+      if (!probado && (imagen || lineas.flat().filter(s => numero(s) === total).length < 3)) {
         avisos.push('Comprueba el total: no se encontró el total escrito');
         avisoTotal = true;
       }
-    } else if (items.length && (Math.abs(suma - total) > tol || Math.abs(sumaCalc - total) > tol) && (imagen || lineas.flat().filter(s => numero(s) === total).length < 3)) {
+    } else if (!probado && items.length && (Math.abs(suma - total) > tol || Math.abs(sumaCalc - total) > tol) && (imagen || lineas.flat().filter(s => numero(s) === total).length < 3)) {
       const ref = Math.abs(suma - total) > tol ? suma : sumaCalc;
       avisos.push(`Comprueba el total: los productos suman S/ ${ref.toFixed(2)} y el documento dice S/ ${total.toFixed(2)}`);
       avisoTotal = true;
@@ -443,9 +471,9 @@ export function leerOrden(lineas, archivo, imagen, excel = false) {
     if (aviso) avisos.push(aviso);
     if (!hospital) avisos.push('No se encontró el hospital');
     if (imagen) {
-      const numOk = Boolean(numDoc && (!numArch || numDoc === numArch));
+      const numOk = Boolean(num && (num === numArch || /^45\d{8}$/.test(num) || /^0{2,}/.test(mDoc?.[1] || '')));
       const fechaOk = Boolean(fecha && segura);
-      const totalOk = Boolean(total > 0 && escrito !== null && items.length > 0 && Math.abs(suma - escrito) <= tol && Math.abs(sumaCalc - escrito) <= tol);
+      const totalOk = Boolean(total > 0 && escrito !== null && items.length > 0 && Math.abs(suma - escrito) <= tol && Math.abs(sumaCalc - escrito) <= tol) || probado;
       const porComprobar = [];
       if (!numOk) porComprobar.push('número');
       if (!fechaOk && !aviso) porComprobar.push('fecha');
@@ -548,7 +576,7 @@ export function sugerir(orden, cotizaciones) {
     let p = 0; const por = [];
     const tipoC = tipoEnt(c.hospital), distintaEnt = Boolean(tipoO && tipoC && tipoO !== tipoC);
     const pc = pal(c.hospital), comunes = distintaEnt ? 0 : [...po].filter(x => pc.has(x)).length;
-    const mismoHosp = !distintaEnt && comunes > 0 && comunes >= Math.min(po.size, pc.size);
+    const mismoHosp = Boolean(orden.hospital) && claveHospital(orden.hospital) === claveHospital(c.hospital) || !distintaEnt && comunes > 0 && comunes >= Math.min(po.size, pc.size);
     if (mismoHosp) { p += 3; por.push('mismo hospital'); }
     else if (comunes) { p += 2; por.push('hospital parecido'); }
     else if (distintaEnt || (po.size && pc.size)) p -= 3;

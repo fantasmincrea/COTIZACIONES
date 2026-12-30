@@ -92,6 +92,62 @@ function binarizarCanvas(src, umbral) {
   return c;
 }
 
+// Lee una casilla comparando su tinta con la forma de cada valor posible ("01"…"31"). El lector de texto confunde "17" con "07".
+const MA = 48, MH = 32, moldes = new Map();
+const caja = (tinta, W, H, x0, y0, x1, y1) => {
+  // Reduce la zona a una cuadrícula fija promediando la tinta
+  const r = new Float32Array(MA * MH), n = new Float32Array(MA * MH), fx = MA / (x1 - x0), fy = MH / (y1 - y0);
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const k = Math.min(MH - 1, Math.floor((y - y0) * fy)) * MA + Math.min(MA - 1, Math.floor((x - x0) * fx)); r[k] += tinta[y * W + x]; n[k]++; }
+  for (let i = 0; i < r.length; i++) r[i] = n[i] ? r[i] / n[i] : 0;
+  // Se suaviza para que no importe si la tinta salió gruesa, fina o movida
+  for (let v = 0; v < 2; v++) { const a = Float32Array.from(r); for (let y = 0; y < MH; y++) for (let x = 0; x < MA; x++) { let q = 0, k = 0; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) if (y + j >= 0 && y + j < MH && x + i >= 0 && x + i < MA) { q += a[(y + j) * MA + x + i]; k++; } r[y * MA + x] = q / k; } }
+  let m = 0; for (let i = 0; i < r.length; i++) m += r[i]; m /= r.length;
+  let q = 0; for (let i = 0; i < r.length; i++) { r[i] -= m; q += r[i] * r[i]; } q = Math.sqrt(q) || 1;
+  for (let i = 0; i < r.length; i++) r[i] /= q;
+  return { v: r, prop: (x1 - x0) / (y1 - y0) };
+};
+const tintaDe = c => { const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data, t = new Float32Array(c.width * c.height); for (let i = 0; i < t.length; i++) t[i] = 255 - (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3; return t; };
+function molde(txt) {
+  if (moldes.has(txt)) return moldes.get(txt);
+  const c = document.createElement('canvas'); c.width = 60 * txt.length + 40; c.height = 120;
+  const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000'; g.font = '90px Arial, Helvetica, "Liberation Sans", sans-serif'; g.fillText(txt, 20, 100);
+  const t = tintaDe(c); let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
+  for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (t[y * c.width + x] > 128) { x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1); y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1); }
+  const m = caja(t, c.width, c.height, x0, y0, x1, y1); moldes.set(txt, m); c.width = c.height = 0; return m;
+}
+function leerCasilla(c, posibles) {
+  const W = c.width, H = c.height, t = tintaDe(c), orden = Float32Array.from(t).sort(), fondo = orden[Math.floor(orden.length / 2)], negro = orden[Math.floor(orden.length * 0.995)];
+  if (negro - fondo < 40) return null;
+  const corte = fondo + (negro - fondo) * 0.45, visto = new Uint8Array(W * H), piezas = [];
+  for (let i = 0; i < t.length; i++) {
+    if (visto[i] || t[i] < corte) continue;
+    const pila = [i], p = { x0: W, y0: H, x1: 0, y1: 0 }; visto[i] = 1;
+    while (pila.length) {
+      const k = pila.pop(), x = k % W, y = (k - x) / W;
+      p.x0 = Math.min(p.x0, x); p.x1 = Math.max(p.x1, x + 1); p.y0 = Math.min(p.y0, y); p.y1 = Math.max(p.y1, y + 1);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const a = x + dx, b = y + dy, j = b * W + a; if (a >= 0 && b >= 0 && a < W && b < H && !visto[j] && t[j] >= corte) { visto[j] = 1; pila.push(j); } }
+    }
+    piezas.push(p);
+  }
+  // Cifras: las piezas altas. Se descartan motas, restos del borde y esquinas redondeadas
+  const alta = Math.max(0, ...piezas.filter(p => p.y1 - p.y0 < H * 0.75 && p.x1 - p.x0 < W * 0.85).map(p => p.y1 - p.y0));
+  const buenas = piezas.filter(p => p.y1 - p.y0 >= Math.max(alta * 0.7, 12) && p.y1 - p.y0 < H * 0.75 && p.x1 - p.x0 < W * 0.85);
+  if (!buenas.length) return null;
+  const x0 = Math.min(...buenas.map(p => p.x0)), y0 = Math.min(...buenas.map(p => p.y0)), x1 = Math.max(...buenas.map(p => p.x1)), y1 = Math.max(...buenas.map(p => p.y1));
+  const limpia = t.map(v => Math.min(1, Math.max(0, (v - fondo) / (negro - fondo)))), z = caja(limpia, W, H, x0, y0, x1, y1);
+  const notas = posibles.map(txt => { const m = molde(txt); let s = 0; for (let i = 0; i < z.v.length; i++) s += z.v[i] * m.v[i]; return { txt, p: s * Math.sqrt(Math.min(z.prop / m.prop, m.prop / z.prop)) }; }).sort((a, b) => b.p - a.p);
+  return { txt: notas[0].txt, p: notas[0].p, margen: notas[0].p - notas[1].p };
+}
+const DOS = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => String(a + i).padStart(2, '0'));
+function fechaPorForma(celdas) {
+  if (celdas.length !== 3) return null;
+  const este = new Date().getFullYear(), r = [leerCasilla(celdas[0], DOS(1, 31)), leerCasilla(celdas[1], DOS(1, 12)), leerCasilla(celdas[2], Array.from({ length: este + 2 - 2015 }, (_, i) => String(2015 + i)))];
+  if (r.some(x => !x)) return null;
+  const [d, m, a] = r, f = new Date(Date.UTC(+a.txt, +m.txt - 1, +d.txt));
+  if (f.getUTCDate() !== +d.txt) return null;
+  return { fecha: `${d.txt} ${m.txt} ${a.txt}`, p: Math.min(...r.map(x => x.p)), margen: Math.min(...r.map(x => x.margen)) };
+}
+
 // La fecha de las órdenes SIGA está en una caja de 2 filas ("Dia | Mes | Año" / "DD | MM | YYYY").
 // Recortamos la caja COMPLETA, la enderezamos por proyección de líneas, aislamos la fila inferior y las 3 celdas.
 async function fechaEnCasillas(w, pagina, palabras, escala, ancho, alto) {
@@ -258,7 +314,10 @@ async function fechaEnCasillas(w, pagina, palabras, escala, ancho, alto) {
     return `${String(dd).padStart(2, '0')} ${String(mm).padStart(2, '0')} ${yyyy}`;
   };
 
-  const lecturas = [];
+  const lecturas = [], forma = fechaPorForma(cellCvs);
+  // Con la forma clara basta y además es más rápido. Si no, sus lecturas pesan junto a las del lector de texto
+  if (forma && forma.p >= 0.65 && forma.margen >= 0.02) { out.width = out.height = 0; for (const cc of cellCvs) cc.width = cc.height = 0; return [{ fecha: forma.fecha, conf: 1000 }]; }
+  if (forma) lecturas.push({ fecha: forma.fecha, conf: forma.p >= 0.5 && forma.margen >= 0.008 ? 500 : 100 });
   await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789 ' });
   try {
     // 1) Si aislamos las 3 celdas exactas, leer cada una con varios umbrales (130 adelgaza tinta gruesa como "6" vs "8")
